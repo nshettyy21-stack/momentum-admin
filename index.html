@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>MOMENTUM Admin</title>
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#0F130D">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Figtree:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+:root { --bg:#0F130D; --surface:#171D14; --surface-2:#222A1E; --line:#2E3829; --ink:#EEF3E6; --ink-2:#A0AA95; --lime:#B6EE55; --lime-deep:#9AD63A; --accent-ink:#13220A; --coin:#F5BE2E; --danger:#FF6B6F; --calm:#8A9BFF;
+  --f-display:'Fredoka',ui-rounded,system-ui,sans-serif; --f-body:'Figtree',ui-sans-serif,system-ui,-apple-system,'Segoe UI',sans-serif; }
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--ink); font: 14.5px/1.5 var(--f-body); -webkit-font-smoothing: antialiased; }
+h1, h2, h3 { font-family: var(--f-display); font-weight: 600; margin: 0; }
+button, input, select { font: inherit; color: inherit; }
+[hidden] { display: none !important; }
+.muted { color: var(--ink-2); } .small { font-size: 12.5px; } .tnum { font-variant-numeric: tabular-nums; }
+.btn { border: 0; border-radius: 11px; padding: 9px 15px; font-weight: 700; cursor: pointer; background: var(--surface-2); }
+.btn:hover { background: var(--line); }
+.btn-primary { background: var(--lime); color: var(--accent-ink); } .btn-primary:hover { background: var(--lime-deep); }
+.btn:disabled { opacity: .55; cursor: wait; }
+input[type=email], input[type=password], input[type=search] { width: 100%; background: var(--surface-2); border: 1.5px solid var(--line); border-radius: 11px; padding: 11px 13px; font-size: 15px; }
+input:focus { outline: none; border-color: var(--lime-deep); }
+:focus-visible { outline: 2px solid var(--calm); outline-offset: 2px; }
+.mark { width: 34px; height: 34px; flex: none; }
+
+/* login */
+.login { min-height: 100vh; display: grid; place-items: center; padding: 24px; background: radial-gradient(60% 50% at 50% 0%, #2a3a17 0, transparent 70%); }
+.login-card { width: 100%; max-width: 380px; background: var(--surface); border: 1px solid var(--line); border-radius: 22px; padding: 28px; display: grid; gap: 14px; }
+.login-card .brand { display: flex; align-items: center; gap: 10px; }
+.login-card label { font-weight: 600; font-size: 13.5px; display: grid; gap: 6px; }
+.err { color: var(--danger); font-size: 13px; margin: 0; }
+
+/* shell */
+.top { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 12px; padding: 12px max(18px, env(safe-area-inset-left)); background: rgba(15,19,13,.88); backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); }
+.top .brand { display: flex; align-items: center; gap: 10px; margin-right: auto; }
+.brand b { font-family: var(--f-display); letter-spacing: .12em; font-size: 17px; }
+.brand span { font-size: 11px; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; color: var(--accent-ink); background: var(--lime); padding: 2px 7px; border-radius: 99px; }
+.who { font-size: 12.5px; color: var(--ink-2); }
+main { max-width: 1240px; margin: 0 auto; padding: 20px 18px 60px; display: grid; gap: 18px; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
+.stat { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 14px 16px; }
+.stat .k { font-size: 12px; font-weight: 700; color: var(--ink-2); text-transform: uppercase; letter-spacing: .06em; }
+.stat .v { font: 600 28px/1.15 var(--f-display); margin-top: 4px; }
+.stat .v.lime { color: var(--lime); } .stat .v.coin { color: var(--coin); }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 18px; padding: 16px; }
+.card-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+.card-head h2 { font-size: 18px; margin-right: auto; }
+.chart { width: 100%; height: 150px; display: block; }
+.table-wrap { overflow-x: auto; margin: 0 -16px -16px; }
+table { width: 100%; border-collapse: collapse; min-width: 860px; }
+th, td { text-align: left; padding: 10px 14px; border-top: 1px solid var(--line); white-space: nowrap; }
+th { font-size: 11.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--ink-2); font-weight: 800; cursor: pointer; user-select: none; border-top: 0; }
+th[aria-sort="ascending"]::after { content: " ▲"; } th[aria-sort="descending"]::after { content: " ▼"; }
+tbody tr { cursor: pointer; } tbody tr:hover { background: var(--surface-2); }
+.u { display: flex; align-items: center; gap: 10px; }
+.ini { width: 32px; height: 32px; border-radius: 10px; display: grid; place-items: center; background: var(--lime); color: var(--accent-ink); font: 700 14px var(--f-display); flex: none; }
+.u b { display: block; } .u small { color: var(--ink-2); }
+.pill { display: inline-block; font-size: 11px; font-weight: 800; letter-spacing: .05em; text-transform: uppercase; padding: 2px 8px; border-radius: 99px; background: var(--surface-2); color: var(--ink-2); }
+.pill.plus { background: #2A2445; color: #B5A3FF; } .pill.on { background: #1f3a12; color: var(--lime); }
+.empty { padding: 30px; text-align: center; color: var(--ink-2); }
+
+/* drawer */
+.scrim { position: fixed; inset: 0; background: rgba(0,0,0,.5); z-index: 20; }
+.drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(560px, 100%); background: var(--bg); border-left: 1px solid var(--line); z-index: 21; overflow-y: auto; padding: 20px; display: grid; gap: 14px; align-content: start; animation: slide .25s ease; }
+@keyframes slide { from { transform: translateX(30px); opacity: 0; } }
+.d-head { display: flex; align-items: center; gap: 12px; }
+.d-head .ini { width: 48px; height: 48px; font-size: 20px; border-radius: 14px; }
+.d-head h2 { font-size: 22px; }
+.close { margin-left: auto; }
+.kv { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.kv div { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 10px; }
+.kv b { display: block; font: 600 18px var(--f-display); }
+.kv span { font-size: 11.5px; color: var(--ink-2); }
+.list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.list li { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 9px 12px; display: flex; gap: 10px; align-items: center; justify-content: space-between; }
+.list li .t { min-width: 0; } .list li .t b { display: block; overflow: hidden; text-overflow: ellipsis; }
+.pts { font-weight: 800; color: var(--coin); } .neg { color: var(--danger); }
+.sec h3 { font-size: 15px; margin: 4px 0 8px; }
+.tags { display: flex; gap: 6px; flex-wrap: wrap; }
+@media (max-width: 640px) { .kv { grid-template-columns: repeat(2, 1fr); } .who { display: none; } }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute"><symbol id="momo" viewBox="0 0 40 40"><path d="M20,7 C31,7 36,14 36,23 C36,32 29,36 20,36 C11,36 4,32 4,23 C4,14 9,7 20,7 Z" fill="#B6EE55" stroke="#13220A" stroke-width="2.2"/><path d="M20,7 C19,4 21,2 23,1" stroke="#B6EE55" stroke-width="2.2" fill="none" stroke-linecap="round"/><circle cx="14.5" cy="21" r="2.6" fill="#13220A"/><circle cx="25.5" cy="21" r="2.6" fill="#13220A"/><path d="M16.5,27 Q20,30 23.5,27" stroke="#13220A" stroke-width="2.2" fill="none" stroke-linecap="round"/></symbol></svg>
+
+<section class="login" id="login">
+  <form class="login-card" id="login-form" novalidate>
+    <div class="brand"><svg class="mark"><use href="#momo"/></svg><div><h1 style="font-size:22px">MOMENTUM Admin</h1><p class="muted small" style="margin:0">Team access only</p></div></div>
+    <label>Email<input type="email" id="l-email" autocomplete="username" required></label>
+    <label>Password<input type="password" id="l-pass" autocomplete="current-password" required></label>
+    <p class="err" id="l-err" hidden></p>
+    <button class="btn btn-primary" type="submit" id="l-btn">Log in</button>
+    <p class="muted small" style="margin:0" id="l-switch-wrap">First time here? <a href="#" id="l-switch" style="color:var(--lime)">Set your admin password</a></p>
+  </form>
+</section>
+
+<div id="app" hidden>
+  <header class="top">
+    <div class="brand"><svg class="mark"><use href="#momo"/></svg><b>MOMENTUM</b><span>Admin</span></div>
+    <span class="who" id="who"></span>
+    <button class="btn" id="refresh" type="button">Refresh</button>
+    <button class="btn" id="logout" type="button">Log out</button>
+  </header>
+  <main>
+    <section class="stats" id="stats"></section>
+    <section class="card">
+      <div class="card-head"><h2>New accounts, last 14 days</h2><span class="muted small" id="updated"></span></div>
+      <svg class="chart" id="chart" viewBox="0 0 700 150" preserveAspectRatio="none"></svg>
+    </section>
+    <section class="card">
+      <div class="card-head"><h2>Users</h2><input type="search" id="q" placeholder="Search name or email" style="max-width:260px"><button class="btn" id="csv" type="button">Export CSV</button></div>
+      <div class="table-wrap"><table>
+        <thead><tr>
+          <th data-k="name">User</th><th data-k="plan">Plan</th><th data-k="points">Points</th><th data-k="lifetime">Earned</th>
+          <th data-k="tasks_count">Tasks</th><th data-k="meds_count">Meds</th><th data-k="done_today">Done today</th><th data-k="created_at">Joined</th><th data-k="last_seen" aria-sort="descending">Last active</th>
+        </tr></thead>
+        <tbody id="rows"></tbody>
+      </table></div>
+    </section>
+  </main>
+</div>
+
+<div class="scrim" id="scrim" hidden></div>
+<aside class="drawer" id="drawer" hidden aria-label="User details"></aside>
+
+<script>
+(function () {
+  'use strict';
+  const URL = 'https://jjekohxdlpojvkmxbzcn.supabase.co', KEY = 'sb_publishable_t8LA6oC_XRIGLFz8Wcvq_g_MIrzYfKA';
+  const sb = window.supabase.createClient(URL, KEY, { auth: { persistSession: true, storageKey: 'momentum.admin.auth' } });
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const today = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+  const fmtDate = s => s ? new Date(s).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '—';
+  const ago = s => {
+    if (!s) return '—';
+    const m = Math.round((Date.now() - new Date(s)) / 60000);
+    if (m < 1) return 'just now'; if (m < 60) return m + ' min ago';
+    const h = Math.round(m / 60); if (h < 24) return h + ' h ago';
+    const d = Math.round(h / 24); return d < 30 ? d + ' d ago' : fmtDate(s);
+  };
+  let users = [], sortK = 'last_seen', sortDir = -1, timer = null;
+
+  async function boot() {
+    const { data } = await sb.auth.getSession();
+    if (data.session) await enter(data.session.user); else showLogin();
+  }
+  function showLogin(msg) {
+    $('app').hidden = true; $('login').hidden = false;
+    if (msg) { $('l-err').textContent = msg; $('l-err').hidden = false; }
+  }
+  async function enter(user) {
+    const { data: ok, error } = await sb.rpc('is_momentum_admin');
+    if (error || !ok) { await sb.auth.signOut(); showLogin('This account does not have admin access.'); return; }
+    $('login').hidden = true; $('app').hidden = false;
+    $('who').textContent = user.email;
+    await load();
+    clearInterval(timer); timer = setInterval(load, 30000);
+  }
+
+  let setup = false;
+  $('l-switch').addEventListener('click', e => {
+    e.preventDefault(); setup = !setup; $('l-err').hidden = true;
+    $('l-btn').textContent = setup ? 'Create admin login' : 'Log in';
+    $('l-pass').setAttribute('autocomplete', setup ? 'new-password' : 'current-password');
+    $('l-switch-wrap').innerHTML = setup ? 'Already set up? <a href="#" id="l-switch2" style="color:var(--lime)">Log in</a>' : '';
+    if (setup) $('l-switch2').addEventListener('click', ev => { ev.preventDefault(); location.reload(); });
+  });
+  $('login-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const email = $('l-email').value.trim(), password = $('l-pass').value;
+    if (setup && password.length < 8) { showLogin('Use at least 8 characters for your admin password.'); return; }
+    const btn = $('l-btn'), label = btn.textContent; $('l-err').hidden = true; btn.disabled = true; btn.textContent = 'Please wait…';
+    const { data, error } = setup ? await sb.auth.signUp({ email, password }) : await sb.auth.signInWithPassword({ email, password });
+    btn.disabled = false; btn.textContent = label;
+    if (error) { showLogin(/already registered/i.test(error.message) ? 'This email already has a login. Use Log in instead.' : /invalid/i.test(error.message) ? 'That email and password do not match.' : error.message); return; }
+    if (!data.session) { showLogin('Check your inbox to confirm the email, then log in.'); return; }
+    await enter(data.user);
+  });
+  $('logout').addEventListener('click', async () => { clearInterval(timer); await sb.auth.signOut(); location.reload(); });
+  $('refresh').addEventListener('click', load);
+  $('q').addEventListener('input', renderRows);
+
+  async function load() {
+    const { data, error } = await sb.from('momentum_users').select('id,email,name,goals,plan,points,lifetime,tasks_count,meds_count,done_today,doses_today,avatar,created_at,updated_at,last_seen').order('last_seen', { ascending: false });
+    if (error) { $('updated').textContent = 'Could not load: ' + error.message; return; }
+    users = data || [];
+    $('updated').textContent = 'Updated ' + new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+    renderStats(); renderChart(); renderRows();
+  }
+
+  function isToday(s) { return s && new Date(s).toDateString() === new Date().toDateString(); }
+  function renderStats() {
+    const wk = Date.now() - 7 * 864e5;
+    const active = users.filter(u => isToday(u.last_seen));
+    const tiles = [
+      ['Total users', users.length, ''],
+      ['New this week', users.filter(u => new Date(u.created_at) > wk).length, 'lime'],
+      ['Active today', active.length, 'lime'],
+      ['Tasks done today', active.reduce((a, u) => a + (u.done_today || 0), 0), ''],
+      ['Doses taken today', active.reduce((a, u) => a + (u.doses_today || 0), 0), ''],
+      ['Points held', users.reduce((a, u) => a + (u.points || 0), 0).toLocaleString('en-IN'), 'coin'],
+      ['Plus members', users.filter(u => u.plan === 'plus').length, '']
+    ];
+    $('stats').innerHTML = tiles.map(([k, v, c]) => `<div class="stat"><div class="k">${k}</div><div class="v tnum ${c}">${v}</div></div>`).join('');
+  }
+  function renderChart() {
+    const days = [...Array(14)].map((_, i) => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - 13 + i); return d; });
+    const counts = days.map(d => users.filter(u => { const c = new Date(u.created_at); return c >= d && c < new Date(d.getTime() + 864e5); }).length);
+    const max = Math.max(1, ...counts), W = 700, H = 150, bw = W / 14;
+    $('chart').innerHTML = counts.map((c, i) => {
+      const h = Math.max(c ? 6 : 2, (c / max) * (H - 34));
+      return `<rect x="${i * bw + 6}" y="${H - 18 - h}" width="${bw - 12}" height="${h}" rx="5" fill="${c ? '#B6EE55' : '#2E3829'}"><title>${days[i].toDateString()}: ${c}</title></rect>
+        ${c ? `<text x="${i * bw + bw / 2}" y="${H - 22 - h}" text-anchor="middle" fill="#EEF3E6" font-size="12" font-weight="700">${c}</text>` : ''}
+        <text x="${i * bw + bw / 2}" y="${H - 3}" text-anchor="middle" fill="#A0AA95" font-size="11">${days[i].getDate()}</text>`;
+    }).join('');
+  }
+  function renderRows() {
+    const q = $('q').value.trim().toLowerCase();
+    const list = users.filter(u => !q || (u.name || '').toLowerCase().includes(q) || (u.email || '').toLowerCase().includes(q))
+      .sort((a, b) => { const x = a[sortK], y = b[sortK]; return (x > y ? 1 : x < y ? -1 : 0) * sortDir; });
+    $('rows').innerHTML = list.length ? list.map(u => `<tr data-id="${u.id}">
+      <td><div class="u"><span class="ini">${esc((u.name || u.email || '?').trim().charAt(0).toUpperCase())}</span><div><b>${esc(u.name || '—')}</b><small>${esc(u.email)}</small></div></div></td>
+      <td><span class="pill ${u.plan === 'plus' ? 'plus' : ''}">${esc(u.plan || 'basic')}</span></td>
+      <td class="tnum">${(u.points || 0).toLocaleString('en-IN')}</td><td class="tnum">${(u.lifetime || 0).toLocaleString('en-IN')}</td>
+      <td class="tnum">${u.tasks_count || 0}</td><td class="tnum">${u.meds_count || 0}</td>
+      <td class="tnum">${isToday(u.last_seen) ? (u.done_today || 0) : 0}</td>
+      <td>${fmtDate(u.created_at)}</td><td>${isToday(u.last_seen) ? '<span class="pill on">' + ago(u.last_seen) + '</span>' : ago(u.last_seen)}</td></tr>`).join('')
+      : `<tr><td colspan="9" class="empty">${users.length ? 'No users match your search.' : 'No accounts yet. New sign-ups in the MOMENTUM app will appear here.'}</td></tr>`;
+  }
+  document.querySelector('thead').addEventListener('click', e => {
+    const th = e.target.closest('th'); if (!th) return;
+    const k = th.dataset.k; sortDir = sortK === k ? -sortDir : (k === 'name' ? 1 : -1); sortK = k;
+    document.querySelectorAll('th').forEach(t => t.removeAttribute('aria-sort'));
+    th.setAttribute('aria-sort', sortDir > 0 ? 'ascending' : 'descending');
+    renderRows();
+  });
+  $('rows').addEventListener('click', e => { const tr = e.target.closest('tr[data-id]'); if (tr) openUser(tr.dataset.id); });
+
+  async function openUser(id) {
+    const d = $('drawer'); d.hidden = false; $('scrim').hidden = false;
+    d.innerHTML = '<p class="muted">Loading…</p>';
+    const { data: row, error } = await sb.from('momentum_users').select('*').eq('id', id).single();
+    if (error) { d.innerHTML = `<p class="err">${esc(error.message)}</p>`; return; }
+    const s = row.data || {}, p = s.profile || {}, log = s.log || {}, td = log[today()] || { tasks: {}, doses: {} };
+    const REP = { daily: 'Every day', weekdays: 'Weekdays', once: 'Once' };
+    const av = row.avatar || s.avatar || {};
+    const days7 = [...Array(7)].map((_, i) => { const x = new Date(); x.setDate(x.getDate() - i); const k = x.getFullYear() + '-' + String(x.getMonth() + 1).padStart(2, '0') + '-' + String(x.getDate()).padStart(2, '0'); const l = log[k] || {}; return Object.values(l.tasks || {}).filter(v => v === 'done').length; });
+    d.innerHTML = `
+      <div class="d-head"><span class="ini">${esc((row.name || row.email || '?').charAt(0).toUpperCase())}</span><div><h2>${esc(row.name || '—')}</h2><p class="muted small" style="margin:0">${esc(row.email)} · joined ${fmtDate(row.created_at)}</p></div><button class="btn close" id="d-close" type="button">Close</button></div>
+      <div class="kv">
+        <div><b class="tnum">${(row.points || 0).toLocaleString('en-IN')}</b><span>Points now</span></div>
+        <div><b class="tnum">${(row.lifetime || 0).toLocaleString('en-IN')}</b><span>Points earned</span></div>
+        <div><b>${esc(row.plan || 'basic')}</b><span>Plan</span></div>
+        <div><b class="tnum">${days7.reduce((a, b) => a + b, 0)}</b><span>Tasks done, 7 days</span></div>
+        <div><b>${ago(row.last_seen)}</b><span>Last active</span></div>
+        <div><b class="tnum">${(s.redemptions || []).length}</b><span>Rewards claimed</span></div>
+      </div>
+      <div class="sec"><h3>Profile</h3><div class="tags">
+        ${(row.goals || p.goals || []).map(g => `<span class="pill">${esc(g)}</span>`).join('') || '<span class="muted small">No goals picked</span>'}
+        ${av.body ? `<span class="pill">Avatar: ${esc(av.body)}, ${esc(av.hairStyle || '')} hair, ${esc(av.topStyle || '')}</span>` : ''}
+        ${s.caregiver && s.caregiver.name ? `<span class="pill">Caregiver: ${esc(s.caregiver.name)}</span>` : ''}
+      </div></div>
+      <div class="sec"><h3>Tasks (${(s.tasks || []).length})</h3><ul class="list">${(s.tasks || []).map(t => `<li><div class="t"><b>${esc(t.title)}</b><span class="muted small">${esc(t.cat || '')} · ${REP[t.repeat] || esc(t.repeat || '')}${t.time ? ' · ' + esc(t.time) : ''}</span></div>${td.tasks && td.tasks[t.id] ? `<span class="pill ${td.tasks[t.id] === 'done' ? 'on' : ''}">${esc(td.tasks[t.id])} today</span>` : ''}</li>`).join('') || '<li class="muted">No tasks</li>'}</ul></div>
+      <div class="sec"><h3>Medicines (${(s.meds || []).length})</h3><ul class="list">${(s.meds || []).map(m => `<li><div class="t"><b>${esc(m.name)}</b><span class="muted small">${esc(m.dose || '')} · ${(m.times || []).map(esc).join(', ')}${m.paused ? ' · paused' : ''}</span></div>${(m.times || []).map(tm => { const v = (td.doses || {})[m.id + '@' + tm]; return v ? `<span class="pill ${v === 'taken' ? 'on' : ''}">${esc(tm)} ${esc(String(v).split(':')[0])}</span>` : ''; }).join(' ')}</li>`).join('') || '<li class="muted">No medicines</li>'}</ul></div>
+      <div class="sec"><h3>Recent activity</h3><ul class="list">${(s.history || []).slice(0, 25).map(h => `<li><div class="t"><b>${esc(h.label)}</b><span class="muted small">${new Date(h.at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</span></div><span class="pts tnum ${h.pts < 0 ? 'neg' : ''}">${h.pts > 0 ? '+' : ''}${h.pts}</span></li>`).join('') || '<li class="muted">No activity yet</li>'}</ul></div>
+      <div class="row"><button class="btn" id="d-json" type="button">Download full data (JSON)</button></div>`;
+    $('d-close').addEventListener('click', closeUser);
+    $('d-json').addEventListener('click', () => download(`momentum-${(row.email || row.id).replace(/[^a-z0-9]+/gi, '-')}.json`, JSON.stringify(row, null, 2), 'application/json'));
+  }
+  function closeUser() { $('drawer').hidden = true; $('scrim').hidden = true; }
+  $('scrim').addEventListener('click', closeUser);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeUser(); });
+
+  function download(name, text, type) {
+    const a = document.createElement('a'); a.href = URL_.createObjectURL(new Blob([text], { type })); a.download = name; a.click();
+    setTimeout(() => URL_.revokeObjectURL(a.href), 1000);
+  }
+  const URL_ = window.URL;
+  $('csv').addEventListener('click', () => {
+    const cols = ['name', 'email', 'plan', 'points', 'lifetime', 'tasks_count', 'meds_count', 'done_today', 'created_at', 'last_seen'];
+    const q = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+    download('momentum-users.csv', [cols.join(',')].concat(users.map(u => cols.map(c => q(c === 'goals' ? (u.goals || []).join(' ') : u[c])).join(','))).join('\n'), 'text/csv');
+  });
+
+  boot();
+})();
+</script>
+</body>
+</html>
