@@ -73,18 +73,19 @@
   $('refresh').addEventListener('click', () => load());
 
   /* ---------------- data ---------------- */
-  let hasRev = true;
+  let hasRev = true; const setupErr = { log: '', news: '' };
   async function load(quiet) {
     let res = await sb.from('momentum_users').select('*').order('last_seen', { ascending: false });
     if (res.error) { log('load failed: ' + res.error.message, 'err'); return; }
     users = res.data || [];
     hasRev = users.length === 0 || 'admin_rev' in users[0];
     const a = await sb.from('momentum_admin_log').select('*').order('at', { ascending: false }).limit(500);
-    audit = a.error ? null : (a.data || []);
+    audit = a.error ? null : (a.data || []); setupErr.log = a.error ? a.error.message : '';
     const n = await sb.from('momentum_admin_notes').select('*');
     notes = {}; (n.error ? [] : n.data || []).forEach(r => { notes[r.user_id] = r; });
     const an = await sb.from('momentum_announcements').select('*').order('at', { ascending: false });
-    news = an.error ? null : (an.data || []);
+    news = an.error ? null : (an.data || []); setupErr.news = an.error ? an.error.message : '';
+    if (!quiet && (a.error || an.error)) log('setup check: ' + [setupErr.log, setupErr.news].filter(Boolean).join(' | '), 'err');
     users.forEach(u => { u.streak = streakOf(D(u)); u.tags = (notes[u.id] || {}).tags || []; });
     $('n-users').textContent = users.length;
     if (!quiet) log(`loaded ${users.length} users${audit ? ', ' + audit.length + ' admin log entries' : ''}`, 'dim');
@@ -636,8 +637,8 @@
       <section class="card" style="margin-top:12px"><div class="card-head"><h2>Status</h2></div><table><tbody>
         <tr><td>Read all users</td><td><span class="pill ok">working</span></td></tr>
         <tr><td>Editing users (admin_rev column)</td><td>${hasRev ? '<span class="pill ok">ready</span>' : '<span class="pill bad">run the SQL below</span>'}</td></tr>
-        <tr><td>Admin log table</td><td>${audit !== null ? '<span class="pill ok">ready</span>' : '<span class="pill bad">run the SQL below</span>'}</td></tr>
-        <tr><td>Announcements table</td><td>${news !== null ? '<span class="pill ok">ready</span>' : '<span class="pill bad">run the SQL below</span>'}</td></tr></tbody></table></section>
+        <tr><td>Admin log table</td><td>${audit !== null ? '<span class="pill ok">ready</span>' : '<span class="pill bad">run the SQL below</span><div class="small dim mono">' + esc(setupErr.log) + '</div>'}</td></tr>
+        <tr><td>Announcements table</td><td>${news !== null ? '<span class="pill ok">ready</span>' : '<span class="pill bad">run the SQL below</span><div class="small dim mono">' + esc(setupErr.news) + '</div>'}</td></tr></tbody></table></section>
       <section class="card" style="margin-top:14px"><div class="card-head"><h2>One-time SQL</h2><button class="btn btn-sm" id="copy-sql" type="button">Copy</button></div>
         <p class="muted">Open Supabase → SQL Editor → New query, paste this, and click Run. It lets admins edit users and records every change. Safe to run more than once.</p>
         <pre class="code" id="sql">${esc(SQL)}</pre></section>`;
@@ -702,7 +703,10 @@ create policy "anyone reads announcements" on public.momentum_announcements
   for select using (true);
 drop policy if exists "admins manage announcements" on public.momentum_announcements;
 create policy "admins manage announcements" on public.momentum_announcements
-  for all using (public.is_momentum_admin()) with check (public.is_momentum_admin());`;
+  for all using (public.is_momentum_admin()) with check (public.is_momentum_admin());
+
+-- Make the API see the new tables straight away
+notify pgrst, 'reload schema';`;
 
   boot();
 })();
