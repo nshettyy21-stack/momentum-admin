@@ -24,7 +24,7 @@
   };
   const SIZE = { s: 'Small', m: 'Medium', l: 'Big' };
 
-  let me = null, users = [], audit = [], notes = {}, news = null, filterTag = '', timer = null, sortK = 'last_seen', sortDir = -1, filterPlan = 'all', query = '';
+  let me = null, users = [], allUsers = [], pushSubs = null, audit = [], notes = {}, news = null, filterTag = '', timer = null, sortK = 'last_seen', sortDir = -1, filterPlan = 'all', query = '';
   let route = ['overview'], uTab = 'overview';
   const D = u => u.data || {};
   function activeDay(d, k) { const l = (d.log || {})[k]; return !!(l && (l.rest || l.freeze || Object.values(l.tasks || {}).includes('done') || Object.values(l.doses || {}).includes('taken'))); }
@@ -73,12 +73,16 @@
   $('refresh').addEventListener('click', () => load());
 
   /* ---------------- data ---------------- */
+  const TU = window.MomentumTestUsers || { isTest: () => false, make: () => [], count: 0 };
+  let showTest = true; try { showTest = localStorage.getItem('momentum.admin.showTest') !== '0'; } catch (e) { /* ignore */ }
   let hasRev = true; const setupErr = { log: '', news: '' };
   async function load(quiet) {
     let res = await sb.from('momentum_users').select('*').order('last_seen', { ascending: false });
     if (res.error) { log('load failed: ' + res.error.message, 'err'); return; }
-    users = res.data || [];
-    hasRev = users.length === 0 || 'admin_rev' in users[0];
+    allUsers = res.data || [];
+    hasRev = allUsers.length === 0 || 'admin_rev' in allUsers[0];
+    allUsers.forEach(u => { u.isTest = TU.isTest(u); });
+    users = showTest ? allUsers : allUsers.filter(u => !u.isTest);
     const a = await sb.from('momentum_admin_log').select('*').order('at', { ascending: false }).limit(500);
     audit = a.error ? null : (a.data || []); setupErr.log = a.error ? a.error.message : '';
     const n = await sb.from('momentum_admin_notes').select('*');
@@ -86,7 +90,9 @@
     const an = await sb.from('momentum_announcements').select('*').order('at', { ascending: false });
     news = an.error ? null : (an.data || []); setupErr.news = an.error ? an.error.message : '';
     if (!quiet && (a.error || an.error)) log('setup check: ' + [setupErr.log, setupErr.news].filter(Boolean).join(' | '), 'err');
-    users.forEach(u => { u.streak = streakOf(D(u)); u.tags = (notes[u.id] || {}).tags || []; });
+    allUsers.forEach(u => { u.streak = streakOf(D(u)); u.tags = (notes[u.id] || {}).tags || []; });
+    const ps = await sb.from('momentum_push_subs').select('user_id');
+    pushSubs = ps.error ? null : (ps.data || []);
     $('n-users').textContent = users.length;
     if (!quiet) log(`loaded ${users.length} users${audit ? ', ' + audit.length + ' admin log entries' : ''}`, 'dim');
     if (!(quiet && document.querySelector('.modal-bg, .main textarea:focus, .main input:focus'))) render();
@@ -332,7 +338,7 @@
         <select id="utag" aria-label="Tag"><option value="">All tags</option>${[...new Set(users.flatMap(u => u.tags || []))].sort().map(t => `<option value="${esc(t)}">#${esc(t)}</option>`).join('')}</select>
         <button class="btn" id="csv" type="button">Export CSV</button></div></div>
         <div class="table-wrap"><table><thead><tr>${col('name', 'Name')}${col('email', 'Email')}${col('plan', 'Plan')}${col('points', 'Points')}${col('lifetime', 'Lifetime')}${col('tasks_count', 'Tasks')}${col('meds_count', 'Meds')}${col('streak', 'Streak')}${col('done_today', 'Done today')}${col('last_seen', 'Last seen')}${col('created_at', 'Joined')}</tr></thead>
-        <tbody>${list.map(u => `<tr class="click" data-id="${esc(u.id)}" tabindex="0"><td><b>${esc(nameOf(u))}</b>${(u.tags || []).map(t => ` <span class="pill tag">#${esc(t)}</span>`).join('')}</td><td class="mono small">${esc(u.email)}</td><td><span class="pill ${u.plan === 'plus' ? 'plus' : ''}">${esc(u.plan || 'basic')}</span></td><td class="num">${(u.points | 0).toLocaleString('en-IN')}</td><td class="num dim">${(u.lifetime | 0).toLocaleString('en-IN')}</td><td class="num">${u.tasks_count | 0}</td><td class="num">${u.meds_count | 0}</td><td class="num">${u.streak ? '🔥' + u.streak : '—'}</td><td class="num">${u.done_today | 0} · ${u.doses_today | 0}💊</td><td class="small">${ago(u.last_seen)}</td><td class="small dim">${fmtDate(u.created_at)}</td></tr>`).join('') || `<tr><td colspan="11" class="empty">No users${q ? ' match "' + esc(query) + '"' : ' yet'}.</td></tr>`}</tbody></table></div></section>`;
+        <tbody>${list.map(u => `<tr class="click" data-id="${esc(u.id)}" tabindex="0"><td><b>${esc(nameOf(u))}</b>${u.isTest ? ' <span class="pill test">test</span>' : ''}${(u.tags || []).map(t => ` <span class="pill tag">#${esc(t)}</span>`).join('')}</td><td class="mono small">${esc(u.email)}</td><td><span class="pill ${u.plan === 'plus' ? 'plus' : ''}">${esc(u.plan || 'basic')}</span></td><td class="num">${(u.points | 0).toLocaleString('en-IN')}</td><td class="num dim">${(u.lifetime | 0).toLocaleString('en-IN')}</td><td class="num">${u.tasks_count | 0}</td><td class="num">${u.meds_count | 0}</td><td class="num">${u.streak ? '🔥' + u.streak : '—'}</td><td class="num">${u.done_today | 0} · ${u.doses_today | 0}💊</td><td class="small">${ago(u.last_seen)}</td><td class="small dim">${fmtDate(u.created_at)}</td></tr>`).join('') || `<tr><td colspan="11" class="empty">No users${q ? ' match "' + esc(query) + '"' : ' yet'}.</td></tr>`}</tbody></table></div></section>`;
     $('uplan').value = filterPlan; $('utag').value = filterTag;
     $('utag').addEventListener('change', e => { filterTag = e.target.value; usersPage(); });
     $('uq').addEventListener('input', e => { query = e.target.value; const pos = e.target.selectionStart; usersPage(); const i = $('uq'); i.focus(); i.setSelectionRange(pos, pos); });
@@ -357,7 +363,7 @@
     const d = D(u), plan = (d.plan || {}).id || u.plan || 'basic';
     $('main').innerHTML = `<div class="crumbs"><a href="#/users">~/users</a>/${esc(u.email)}</div>
       <div class="u-head"><div class="ini">${esc(nameOf(u).charAt(0).toUpperCase())}</div>
-        <div><h1>${esc(nameOf(u))} <span class="pill ${plan === 'plus' ? 'plus' : ''}">${esc(plan)}</span></h1><div class="tags-row">${(u.tags || []).map(t => `<span class="pill tag">#${esc(t)}</span>`).join(' ')}${u.streak ? ` <span class="pill">🔥 ${u.streak}-day streak</span>` : ''}</div><div class="mono small muted">${esc(u.email)} · id ${esc(u.id.slice(0, 8))}… · joined ${fmtDate(u.created_at)} · seen ${ago(u.last_seen)}</div></div>
+        <div><h1>${esc(nameOf(u))} <span class="pill ${plan === 'plus' ? 'plus' : ''}">${esc(plan)}</span>${u.isTest ? ' <span class="pill test">test user</span>' : ''}</h1><div class="tags-row">${(u.tags || []).map(t => `<span class="pill tag">#${esc(t)}</span>`).join(' ')}${u.streak ? ` <span class="pill">🔥 ${u.streak}-day streak</span>` : ''}</div><div class="mono small muted">${esc(u.email)} · id ${esc(u.id.slice(0, 8))}… · joined ${fmtDate(u.created_at)} · seen ${ago(u.last_seen)}</div></div>
         <div class="acts"><button class="btn" data-act="points" type="button">± Points</button><button class="btn" data-act="plan" type="button">Change plan</button><button class="btn" data-act="profile" type="button">Edit profile</button><button class="btn btn-danger" data-act="delete" type="button">Delete data</button></div></div>
       <div class="kv"><div><span>Points</span><b>${(d.points | 0).toLocaleString('en-IN')}</b><span>${inr(d.points)}</span></div><div><span>Lifetime</span><b>${(d.lifetime | 0).toLocaleString('en-IN')}</b></div><div><span>Tasks</span><b>${(d.tasks || []).length}</b></div><div><span>Medicines</span><b>${(d.meds || []).length}</b></div><div><span>Adherence 7d</span><b>${adherence(d, 7)}</b></div><div><span>Active days 30d</span><b>${activeDays(d, 30)}</b></div></div>
       <div class="tabs" role="tablist">${U_TABS.map(([k, l]) => `<button class="tab" role="tab" type="button" data-tab="${k}" aria-selected="${uTab === k}">${l}</button>`).join('')}</div>
@@ -400,7 +406,7 @@
       const at = new Date(k + 'T21:00:00').getTime();
       if (l.rest) ev.push({ at, icon: '🛋️', text: 'Rest day' });
       if (l.freeze) ev.push({ at, icon: '❄️', text: 'Streak freeze used' });
-      Object.entries(l.doses || {}).forEach(([key, v]) => { if (/skip/.test(v)) ev.push({ at: at - 1, icon: '💊', text: 'Skipped ' + key.split('@')[1] + ' dose (' + v.replace('skipped:', '') + ')', bad: true }); });
+      Object.entries(l.doses || {}).forEach(([key, v]) => { if (/skip/.test(v)) { const m = (d.meds || []).find(x => x.id === key.split('@')[0]); ev.push({ at: at - 1, icon: '💊', text: 'Skipped ' + (m ? m.name + ' ' : '') + key.split('@')[1] + ' dose (' + ({ forgot: 'forgot', out: 'ran out', doctor: "doctor's advice", other: 'other' }[v.replace('skipped:', '')] || v.replace('skipped:', '')) + ')', bad: true }); } });
       if (l.scratch && l.scratch.done) ev.push({ at: at - 2, icon: '🎟️', text: 'Daily goal met, scratch card +' + l.scratch.pts });
     });
     Object.entries((d.habits || {}).badges || {}).forEach(([id, k]) => ev.push({ at: new Date(k + 'T20:00:00').getTime(), icon: '🏅', text: 'Badge: ' + id }));
@@ -610,12 +616,13 @@
           <div class="grid" style="gap:10px"><label>Title<input name="title" maxlength="60" required placeholder="e.g. New: streak freezes ❄️"></label>
           <label>Message<textarea name="body" rows="3" maxlength="240" required placeholder="Keep it short and friendly."></textarea></label>
           <label>Who sees it<select name="aud"><option value="all">Everyone</option><option value="basic">Basic members</option><option value="plus">Plus members</option></select></label>
+          <label class="row-check"><input type="checkbox" name="push" checked> Also send as a phone notification <span class="dim small">(to people who turned on reminders)</span></label>
           <div class="toolbar"><button class="btn btn-primary" type="submit">Send</button><span class="dim small">Users see it next time they open the app.</span></div></div></form>
-        <section class="card"><div class="card-head"><h2>Sent (${news.length})</h2></div>${news.length ? `<div class="table-wrap"><table><thead><tr><th>When</th><th>Announcement</th><th>To</th><th>Status</th><th></th></tr></thead><tbody>${news.map(a => `<tr><td class="small">${fmtTime(a.at)}</td><td class="wrap"><b>${esc(a.title)}</b><div class="small muted">${esc(a.body)}</div></td><td><span class="pill">${esc(a.audience || 'all')}</span></td><td>${a.active ? '<span class="pill ok">live</span>' : '<span class="pill">ended</span>'}</td><td>${a.active ? `<button class="btn btn-sm" data-end="${esc(a.id)}" type="button">End</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">Nothing sent yet.</p>'}</section></div>`;
+        <section class="card"><div class="card-head"><h2>Sent (${news.length})</h2></div>${news.length ? `<div class="table-wrap"><table><thead><tr><th>When</th><th>Announcement</th><th>To</th><th>Status</th><th></th></tr></thead><tbody>${news.map(a => `<tr><td class="small">${fmtTime(a.at)}</td><td class="wrap"><b>${esc(a.title)}</b><div class="small muted">${esc(a.body)}</div></td><td><span class="pill">${esc(a.audience || 'all')}</span></td><td>${a.active ? '<span class="pill ok">live</span>' : '<span class="pill">ended</span>'}${a.push ? (a.pushed_at ? ' <span class="pill">📱 sent</span>' : ' <span class="pill warn">📱 sending…</span>') : ''}</td><td>${a.active ? `<button class="btn btn-sm" data-end="${esc(a.id)}" type="button">End</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">Nothing sent yet.</p>'}</section></div>`;
     $('news-form').addEventListener('submit', async e => {
       e.preventDefault(); const f = e.target, title = f.title.value.trim(), body = f.body.value.trim();
       if (!title || !body) return toast('Add a title and a message.', true);
-      if (await sendNews({ title, body, audience: f.aud.value })) newsPage();
+      if (await sendNews({ title, body, audience: f.aud.value, push: f.push.checked })) newsPage();
     });
     document.querySelectorAll('[data-end]').forEach(b => b.addEventListener('click', async () => {
       const { error } = await sb.from('momentum_announcements').update({ active: false }).eq('id', isNaN(+b.dataset.end) ? b.dataset.end : +b.dataset.end);
@@ -638,13 +645,56 @@
         <tr><td>Read all users</td><td><span class="pill ok">working</span></td></tr>
         <tr><td>Editing users (admin_rev column)</td><td>${hasRev ? '<span class="pill ok">ready</span>' : '<span class="pill bad">run the SQL below</span>'}</td></tr>
         <tr><td>Admin log table</td><td>${audit !== null ? '<span class="pill ok">ready</span>' : '<span class="pill bad">run the SQL below</span><div class="small dim mono">' + esc(setupErr.log) + '</div>'}</td></tr>
-        <tr><td>Announcements table</td><td>${news !== null ? '<span class="pill ok">ready</span>' : '<span class="pill bad">run the SQL below</span><div class="small dim mono">' + esc(setupErr.news) + '</div>'}</td></tr></tbody></table></section>
+        <tr><td>Announcements table</td><td>${news !== null ? '<span class="pill ok">ready</span>' : '<span class="pill bad">run the SQL below</span><div class="small dim mono">' + esc(setupErr.news) + '</div>'}</td></tr>
+        <tr><td>Phone notifications function</td><td id="st-push"><span class="pill">checking…</span></td></tr>
+        <tr><td>Phones with notifications on</td><td>${pushSubs === null ? '<span class="pill bad">run the SQL below</span>' : `<b class="num">${pushSubs.length}</b> <span class="dim small">(${new Set(pushSubs.map(x => x.user_id)).size} people)</span>`}</td></tr></tbody></table></section>
+      <section class="card" style="margin-top:14px"><div class="card-head"><h2>Phone notifications</h2></div>
+        <p class="muted">Sends medicine and task reminders at their time, an 8 pm "keep your streak" nudge, and announcements, even when the app is closed. Runs every 5 minutes inside Supabase. Free, no keys to copy.</p>
+        <ol class="steps">
+          <li>Run the One-time SQL below (it now also sets up notifications).</li>
+          <li>In Supabase, open <b>Edge Functions</b> → <b>Deploy a new function</b> → <b>Via Editor</b>.</li>
+          <li>Name it exactly <code>momentum-push</code>. Delete the example code, then paste the code from the <b>Copy function code</b> button. Click <b>Deploy</b>.</li>
+          <li>Open the function's <b>Details</b> (or Settings), turn <b>off</b> "Verify JWT" / "Enforce JWT verification", and save. (It has its own lock, so this is safe.)</li>
+          <li>Come back here and click <b>Refresh</b>. "Phone notifications function" should say <b>working</b>.</li>
+          <li>On your phone, open the app → Account → turn <b>Daily reminders</b> on and allow notifications. On iPhone, add the app to your Home Screen first.</li>
+        </ol>
+        <div class="toolbar"><button class="btn btn-primary btn-sm" id="copy-fn" type="button">Copy function code</button><a class="btn btn-sm" href="setup/momentum-push.ts" target="_blank" rel="noopener">View code</a></div></section>
+      <section class="card" style="margin-top:14px"><div class="card-head"><h2>Test users</h2><span class="dim small">${allUsers.filter(u => u.isTest).length} in the database</span></div>
+        <p class="muted">Adds ${TU.count} realistic pretend people with 3–7 weeks of history (steady, new, fading, quit, medicines, caregivers, rewards), so you can try every page. They use @example.com addresses, are marked <span class="pill test">test</span>, can't log in and never get notifications. Adding again refreshes them to today.</p>
+        <div class="toolbar"><button class="btn btn-primary btn-sm" id="tu-add" type="button">Add ${TU.count} test users</button><button class="btn btn-danger btn-sm" id="tu-del" type="button">Remove test users</button>
+          <label class="row-check"><input type="checkbox" id="tu-show" ${showTest ? 'checked' : ''}> Include test users in every page</label></div></section>
       <section class="card" style="margin-top:14px"><div class="card-head"><h2>One-time SQL</h2><button class="btn btn-sm" id="copy-sql" type="button">Copy</button></div>
         <p class="muted">Open Supabase → SQL Editor → New query, paste this, and click Run. It lets admins edit users and records every change. Safe to run more than once.</p>
         <pre class="code" id="sql">${esc(SQL)}</pre></section>`;
     $('copy-sql').addEventListener('click', () => { navigator.clipboard.writeText(SQL).then(() => toast('SQL copied.')); });
+    $('copy-fn').addEventListener('click', async () => {
+      try { const code = await (await fetch('setup/momentum-push.ts', { cache: 'no-cache' })).text(); await navigator.clipboard.writeText(code); toast('Function code copied. Paste it in Supabase.'); }
+      catch (e) { toast('Could not copy. Use "View code" and copy it from there.', true); }
+    });
+    $('tu-add').addEventListener('click', () => testUsers(true));
+    $('tu-del').addEventListener('click', () => testUsers(false));
+    $('tu-show').addEventListener('change', e => { showTest = e.target.checked; try { localStorage.setItem('momentum.admin.showTest', showTest ? '1' : '0'); } catch (err) { /* ignore */ } load(true).then(setupPage); });
+    checkPushFn();
   }
-  const SQL = `-- MOMENTUM admin: editing, admin log, notes & tags, announcements (run once in Supabase SQL Editor)
+  async function checkPushFn() {
+    const el = $('st-push'); if (!el) return;
+    try {
+      const r = await fetch(SB_URL + '/functions/v1/momentum-push?key');
+      const j = r.ok ? await r.json() : null;
+      el.innerHTML = j && j.publicKey ? '<span class="pill ok">working</span>' : `<span class="pill bad">not deployed yet</span><div class="small dim mono">${esc(r.status + ' ' + (j && j.error ? j.error : r.statusText || ''))}</div>`;
+    } catch (e) { if ($('st-push')) $('st-push').innerHTML = '<span class="pill bad">not deployed yet</span><div class="small dim mono">see the steps below</div>'; }
+  }
+  async function testUsers(add) {
+    if (!add && !confirm('Remove all test users? Real users are not touched.')) return;
+    const btn = $(add ? 'tu-add' : 'tu-del'); btn.disabled = true; btn.textContent = add ? 'Adding…' : 'Removing…';
+    const { data, error } = add ? await sb.rpc('momentum_add_test_users', { rows: TU.make() }) : await sb.rpc('momentum_remove_test_users');
+    if (error) { log((add ? 'add' : 'remove') + ' test users failed: ' + error.message, 'err'); toast(/function|schema cache/i.test(error.message) ? 'Run the One-time SQL first (it adds the test-user tools).' : error.message, true); btn.disabled = false; btn.textContent = add ? 'Add test users' : 'Remove test users'; return; }
+    await sb.from('momentum_admin_log').insert({ admin_email: me.email, user_id: null, user_email: '(test users)', action: add ? 'testusers.add' : 'testusers.remove', detail: { count: data } });
+    log(`${add ? 'added' : 'removed'} ${data} test users`, 'ok'); toast(add ? `${data} test users added. Try Insights and Users.` : `${data} test users removed.`);
+    await load(true); setupPage();
+  }
+  const SQL = `-- MOMENTUM admin: editing, admin log, notes & tags, announcements, phone notifications, test users
+-- Run in Supabase → SQL Editor. Safe to run again.
 alter table public.momentum_users add column if not exists admin_rev integer not null default 0;
 
 drop policy if exists "admins can update users" on public.momentum_users;
@@ -705,12 +755,97 @@ drop policy if exists "admins manage announcements" on public.momentum_announcem
 create policy "admins manage announcements" on public.momentum_announcements
   for all using (public.is_momentum_admin()) with check (public.is_momentum_admin());
 
+-- Phone notifications ------------------------------------------------------
+create extension if not exists pg_cron with schema pg_catalog;
+create extension if not exists pg_net with schema extensions;
+alter table public.momentum_announcements add column if not exists push boolean not null default false;
+alter table public.momentum_announcements add column if not exists pushed_at timestamptz;
+
+create table if not exists public.momentum_push_subs (
+  endpoint text primary key,
+  user_id uuid not null,
+  sub jsonb not null,
+  tz text not null default 'Asia/Kolkata',
+  created_at timestamptz not null default now()
+);
+alter table public.momentum_push_subs enable row level security;
+drop policy if exists "users manage own phones" on public.momentum_push_subs;
+create policy "users manage own phones" on public.momentum_push_subs
+  for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+drop policy if exists "admins see phones" on public.momentum_push_subs;
+create policy "admins see phones" on public.momentum_push_subs
+  for select using (public.is_momentum_admin());
+
+create table if not exists public.momentum_push_sent (
+  user_id uuid not null, day date not null, key text not null, at timestamptz not null default now(),
+  primary key (user_id, day, key)
+);
+alter table public.momentum_push_sent enable row level security;
+
+create table if not exists public.momentum_push_config (
+  id int primary key default 1 check (id = 1),
+  vapid_public text, vapid_private text,
+  cron_secret text not null default gen_random_uuid()::text
+);
+alter table public.momentum_push_config enable row level security;
+insert into public.momentum_push_config (id) values (1) on conflict (id) do nothing;
+
+-- run the momentum-push function every 5 minutes
+select cron.unschedule(jobid) from cron.job where jobname = 'momentum-push';
+select cron.schedule('momentum-push', '*/5 * * * *', $job$
+  select net.http_post(
+    url := 'https://jjekohxdlpojvkmxbzcn.supabase.co/functions/v1/momentum-push',
+    headers := jsonb_build_object('Content-Type', 'application/json', 'x-cron', (select cron_secret from public.momentum_push_config where id = 1)),
+    body := '{}'::jsonb)
+$job$);
+
+-- Test users (pretend people for trying the console; marked data.testUser) -----
+create or replace function public.momentum_add_test_users(rows jsonb) returns int
+language plpgsql security definer set search_path = public, auth, extensions as $fn$
+declare r jsonb; n int := 0;
+begin
+  if not public.is_momentum_admin() then raise exception 'admins only'; end if;
+  for r in select * from jsonb_array_elements(rows) loop
+    if (r->>'id') not like '7e57a001-%' or (r->>'email') not like '%@example.com' then raise exception 'not a test user'; end if;
+    insert into auth.users (instance_id, id, aud, role, email, encrypted_password, email_confirmed_at, created_at, updated_at,
+      raw_app_meta_data, raw_user_meta_data, confirmation_token, recovery_token, email_change_token_new, email_change)
+    values ('00000000-0000-0000-0000-000000000000', (r->>'id')::uuid, 'authenticated', 'authenticated', r->>'email', '', now(),
+      (r->>'created_at')::timestamptz, now(), '{"provider":"email","providers":["email"],"momentum_test":true}', jsonb_build_object('name', r->>'name'), '', '', '', '')
+    on conflict (id) do nothing;
+    delete from public.momentum_users where id = (r->>'id')::uuid;
+    insert into public.momentum_users (id, email, name, goals, plan, points, lifetime, tasks_count, meds_count, done_today, doses_today, avatar, data, admin_rev, created_at, updated_at, last_seen)
+    select id, email, name, goals, plan, points, lifetime, tasks_count, meds_count, done_today, doses_today, avatar, data, admin_rev, created_at, updated_at, last_seen
+    from jsonb_populate_record(null::public.momentum_users, r);
+    n := n + 1;
+  end loop;
+  return n;
+end $fn$;
+create or replace function public.momentum_remove_test_users() returns int
+language plpgsql security definer set search_path = public, auth as $fn$
+declare n int;
+begin
+  if not public.is_momentum_admin() then raise exception 'admins only'; end if;
+  delete from public.momentum_admin_notes where user_id::text like '7e57a001-%';
+  delete from public.momentum_users where id::text like '7e57a001-%' and email like '%@example.com';
+  get diagnostics n = row_count;
+  delete from auth.users where id::text like '7e57a001-%' and email like '%@example.com';
+  return n;
+end $fn$;
+revoke all on function public.momentum_add_test_users(jsonb) from public, anon;
+revoke all on function public.momentum_remove_test_users() from public, anon;
+grant execute on function public.momentum_add_test_users(jsonb) to authenticated;
+grant execute on function public.momentum_remove_test_users() to authenticated;
+
 -- Let signed-in users and the app reach these tables (row level security above still decides who sees what)
 grant select, insert on public.momentum_admin_log to authenticated;
 grant select, insert, update, delete on public.momentum_admin_notes to authenticated;
 grant select on public.momentum_announcements to anon, authenticated;
 grant insert, update, delete on public.momentum_announcements to authenticated;
 grant select, update, delete on public.momentum_users to authenticated;
+grant select, insert, update, delete on public.momentum_push_subs to authenticated;
+grant all on public.momentum_push_subs, public.momentum_push_sent, public.momentum_push_config to service_role;
+grant select on public.momentum_users to service_role;
+grant select, update on public.momentum_announcements to service_role;
 
 -- Make the API see the new tables straight away
 notify pgrst, 'reload schema';`;

@@ -141,3 +141,8 @@ button.pill.tag { cursor: pointer; }
 table.cohort td { text-align: center; } table.cohort td:first-child { text-align: left; }
 textarea { width: 100%; resize: vertical; }
 @media (max-width: 560px) { .fn-row { grid-template-columns: 1fr 40px; } .fn-row .fn-bar { grid-column: 1 / -1; grid-row: 2; } }
+.pill.test { color: var(--warn); border-color: rgba(255,177,92,.45); text-transform: uppercase; font-size: 10px; letter-spacing: .06em; }
+.steps { margin: 8px 0 14px; padding-left: 20px; display: grid; gap: 6px; line-height: 1.5; }
+.steps code, .muted code { font-family: var(--mono); background: var(--panel-2); padding: 1px 6px; border-radius: 5px; }
+.row-check { display: inline-flex; gap: 8px; align-items: center; cursor: pointer; }
+.row-check input { accent-color: var(--lime); width: 16px; height: 16px; }

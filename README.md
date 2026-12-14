@@ -20,6 +20,8 @@ Admin console for the MOMENTUM app: https://nshettyy21-stack.github.io/momentum-
 - **Edit:** add or remove points, change plan, edit profile, edit or remove tasks, pause or remove medicines, edit raw data, delete a user's data. The user's app picks up changes the next time it opens.
 - **Activity / Rewards claimed / Medicine adherence:** views across all users.
 - **Announcements:** send a banner to everyone's app, or only Basic or Plus members, and end it when it is no longer needed.
+- **Phone notifications:** Setup has step-by-step instructions and a **Copy function code** button for the `momentum-push` Supabase function (`setup/momentum-push.ts`), plus how many phones have notifications on.
+- **Test users:** Setup → **Add 10 test users** creates realistic pretend people (marked TEST, @example.com, can't log in) so every page has something to show. **Remove test users** deletes only them. You can also hide them from every page.
 - **Admin log:** every change, with who made it, when, the user and the details.
 - **Terminal:** type `help` in the command bar, e.g. `open priya`, `points priya@x.com +100 bonus`, `plan priya@x.com plus`, `stats`, `tag priya@x.com vip`, `announce New feature today!`. Press **Ctrl+K** or **/** to jump to the command bar.
 
