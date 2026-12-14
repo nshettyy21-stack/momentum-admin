@@ -114,6 +114,11 @@
         <div class="quick-groups">${QUICK.map(([g, items]) => `<div class="qg"><span class="qg-h">${g}</span>${items.map(([label, text]) => `<button class="btn btn-sm${text === 'intro' ? ' btn-intro' : ''}" type="button" data-q="${C.esc(text)}" title="${C.esc(text === 'intro' ? 'Hi, I\'m ' + (myName() || 'your name') + ' from the MOMENTUM team…' : text)}">${C.esc(label)}</button>`).join('')}${g === 'Wrap up' ? '<button class="btn btn-sm btn-bye" type="button" id="sup-bye">✅ Close with a goodbye</button>' : ''}</div>`).join('')}</div>
         <form id="reply" class="reply"><textarea id="reply-text" rows="3" placeholder="${closed ? 'Writing here will reopen the chat…' : 'Write a reply… (Enter to send, Shift+Enter for a new line)'}"></textarea><button class="btn btn-primary" type="submit">${closed ? 'Send & reopen' : 'Send reply'}</button></form>
         <p class="small dim sup-foot"><span id="live">● live</span> · People see replies from <b>MOMENTUM support</b>. Your name only shows if you introduce yourself${myName() ? ` (as <b>${C.esc(myName())}</b>, <a href="#" id="sup-name">change</a>)` : ' (<a href="#" id="sup-name">set your name</a>)'}.</p></section>`;
+    if (C.canEdit && !C.canEdit()) {
+      main.querySelectorAll('.quick-groups, #reply, #sup-toggle, .sup-foot').forEach(el => el.remove());
+      main.querySelector('.sup-card').insertAdjacentHTML('beforeend', '<p class="small dim" style="padding:0 16px 12px">👁 View only: your role can read tickets but not reply.</p>');
+      msgs = []; await loadMsgs(); return;
+    }
     msgs = []; await loadMsgs();
     const box = document.getElementById('reply-text');
     const put = text => { box.value = (box.value.trim() ? box.value.trim() + ' ' : '') + text; box.focus(); box.setSelectionRange(box.value.length, box.value.length); };

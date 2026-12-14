@@ -24,12 +24,28 @@
   };
   const SIZE = { s: 'Small', m: 'Medium', l: 'Big' };
 
-  let me = null, myRole = null, ledger = null, rejects = [], team = null, teamErr = '', appSettings = null, users = [], allUsers = [], pushSubs = null, audit = [], notes = {}, news = null, filterTag = '', timer = null, sortK = 'last_seen', sortDir = -1, filterPlan = 'all', query = '';
+  let me = null, access = null, roles = [], approvals = [], ledger = null, rejects = [], team = null, teamErr = '', appSettings = null, users = [], allUsers = [], pushSubs = null, audit = [], notes = {}, news = null, filterTag = '', timer = null, sortK = 'last_seen', sortDir = -1, filterPlan = 'all', query = '';
   let route = ['overview'], uTab = 'overview';
   const D = u => u.data || {};
   function activeDay(d, k) { const l = (d.log || {})[k]; return !!(l && (l.rest || l.freeze || Object.values(l.tasks || {}).includes('done') || Object.values(l.doses || {}).includes('taken'))); }
   function streakOf(d) { let i = activeDay(d, today()) ? 0 : 1, n = 0; while (n < 3660 && activeDay(d, daysAgo(i))) { n++; i++; } return n; }
   const nameOf = u => u.name || (D(u).avatar || {}).name || (u.email || '').split('@')[0] || '—';
+
+  /* ---------------- access: what this person may see (1) and change (2), area by area ---------------- */
+  const AREAS = [['support', 'Support tickets', 'Read and answer tickets'], ['users', 'Users & profiles', 'Profiles, tasks, points history, notes'], ['health', 'Health data', 'Medicines and doses (sensitive)'], ['points', 'Points & rewards', 'Verified points, payouts, red flags'], ['news', 'Announcements', 'Banners and phone notifications'], ['settings', 'App settings', 'Christmas, points rules, setup'], ['team', 'Admin team & roles', 'People and their roles'], ['log', 'Admin log', 'Who did what']];
+  const ALL = lv => Object.fromEntries(AREAS.map(([a]) => [a, lv]));
+  const can = (area, n) => !!access && (access.owner || ((access.perms || {})[area] | 0) >= (n || 1));
+  const isFull = () => !!access && (access.owner || AREAS.every(([a]) => can(a, 2)));
+  // which area each page needs
+  const PAGE_AREA = { overview: 'users', insights: 'users', users: 'users', user: 'users', activity: 'users', rewards: 'users', medicines: 'health', support: 'support', safety: 'points', news: 'news', audit: 'log', team: 'team', settings: 'settings', setup: 'settings', approvals: 'approvals' };
+  const pageOk = p => p === 'approvals' ? (can('points', 2) || can('users', 2)) : p === 'setup' ? can('settings', 2) : can(PAGE_AREA[p] || 'users');
+  const firstPage = () => ['overview', 'support', 'safety', 'news', 'team', 'settings', 'audit', 'medicines'].find(pageOk) || 'support';
+  function applyNav() {
+    document.querySelectorAll('.side .nav').forEach(a => { const p = a.getAttribute('href').replace('#/', ''); a.hidden = !pageOk(p); });
+    const lvlName = n => n >= 2 ? 'edit' : n ? 'view' : '';
+    $('who').textContent = me.email + (access.owner ? ' · owner' : isFull() ? '' : ' · ' + (access.role_name || 'team'));
+    $('who').title = AREAS.map(([a, l]) => `${l}: ${lvlName(access.owner ? 2 : (access.perms || {})[a] | 0) || 'no access'}`).join('\n');
+  }
 
   /* ---------------- auth ---------------- */
   async function boot() {
@@ -41,21 +57,26 @@
     if (msg) { $('l-err').textContent = msg; $('l-err').hidden = false; }
   }
   async function enter(user) {
-    let role = null;
-    const r = await sb.rpc('momentum_my_role');
-    if (!r.error) role = r.data || null;
-    else { const { data: ok, error } = await sb.rpc('is_momentum_admin'); role = !error && ok ? 'admin' : null; }
-    if (!role) { await sb.auth.signOut(); showLogin('This account does not have admin access.'); return; }
-    me = user; myRole = role;
-    document.body.classList.toggle('role-support', role === 'support');
+    // newest database: roles with permissions; older ones: admin / support; oldest: admin only
+    let acc = null;
+    const r = await sb.rpc('momentum_my_access');
+    if (!r.error) acc = r.data || null;
+    else {
+      const r2 = await sb.rpc('momentum_my_role');
+      const role = !r2.error ? r2.data : ((await sb.rpc('is_momentum_admin')).data ? 'admin' : null);
+      if (role) acc = { owner: false, role, role_name: role === 'admin' ? 'Admin' : 'Support agent', perms: role === 'admin' ? ALL(2) : Object.assign(ALL(0), { support: 2 }) };
+    }
+    if (!acc || !(acc.owner || Object.values(acc.perms || {}).some(v => v > 0))) { await sb.auth.signOut(); showLogin('This account does not have admin access.'); return; }
+    me = user; access = acc;
     $('login').hidden = true; $('app').hidden = false;
-    $('who').textContent = user.email + (role === 'support' ? ' · support' : '');
-    log(`session started as ${user.email} (${role === 'support' ? 'support agent' : 'admin'})`, 'dim');
-    sb.from('momentum_admin_log').insert({ admin_email: user.email, user_id: null, user_email: null, action: 'admin.login', detail: { role } }).then(() => {}, () => {});
-    if (role === 'support' && !/^#\/support/.test(location.hash)) location.hash = '#/support';
+    applyNav();
+    log(`session started as ${user.email} (${acc.owner ? 'owner' : acc.role_name || 'team'})`, 'dim');
+    sb.from('momentum_admin_log').insert({ admin_email: user.email, user_id: null, user_email: null, action: 'admin.login', detail: { role: acc.role || (acc.owner ? 'owner' : null) } }).then(() => {}, () => {});
+    const want = (location.hash.replace(/^#\/?/, '') || '').split('/')[0];
+    if (!want || !pageOk(want)) location.hash = '#/' + firstPage();
     await load();
     clearInterval(timer); timer = setInterval(() => load(true), 30000);
-    if (window.MomentumSupport) MomentumSupport.mount({ sb, esc, ago, fmtTime, toast, log, me: () => me, userById: id => allUsers.find(u => u.id === id) });
+    if (window.MomentumSupport) MomentumSupport.mount({ sb, esc, ago, fmtTime, toast, log, me: () => me, canEdit: () => can('support', 2), userById: id => allUsers.find(u => u.id === id) });
     go();
   }
   let setup = false;
@@ -84,16 +105,19 @@
   let showTest = true; try { showTest = localStorage.getItem('momentum.admin.showTest') !== '0'; } catch (e) { /* ignore */ }
   let hasRev = true; const setupErr = { log: '', news: '' };
   async function load(quiet) {
-    if (myRole === 'support') { if (!quiet) render(); return; }
-    let res = await sb.from('momentum_users').select('*').order('last_seen', { ascending: false });
-    if (res.error) { log('load failed: ' + res.error.message, 'err'); return; }
-    allUsers = res.data || [];
-    hasRev = allUsers.length === 0 || 'admin_rev' in allUsers[0];
+    const skip = () => Promise.resolve({ data: null, error: { message: 'no access' } });
+    if (can('users')) {
+      // editors read the table; viewers get a copy with contact details masked (and no health data without health access)
+      const res = can('users', 2) ? await sb.from('momentum_users').select('*').order('last_seen', { ascending: false }) : await sb.rpc('momentum_staff_users');
+      if (res.error) { log('load failed: ' + res.error.message, 'err'); return; }
+      allUsers = res.data || [];
+      hasRev = !can('users', 2) || allUsers.length === 0 || 'admin_rev' in allUsers[0];
+    } else allUsers = [];
     allUsers.forEach(u => { u.isTest = TU.isTest(u); });
     users = showTest ? allUsers : allUsers.filter(u => !u.isTest);
-    const a = await sb.from('momentum_admin_log').select('*').order('at', { ascending: false }).limit(500);
+    const a = can('log') ? await sb.from('momentum_admin_log').select('*').order('at', { ascending: false }).limit(500) : { data: [], error: null };
     audit = a.error ? null : (a.data || []); setupErr.log = a.error ? a.error.message : '';
-    const n = await sb.from('momentum_admin_notes').select('*');
+    const n = can('users') ? await sb.from('momentum_admin_notes').select('*') : { data: [] };
     notes = {}; (n.error ? [] : n.data || []).forEach(r => { notes[r.user_id] = r; });
     const an = await sb.from('momentum_announcements').select('*').order('at', { ascending: false });
     news = an.error ? null : (an.data || []);
@@ -101,13 +125,19 @@
     appSettings = st.error ? null : (st.data || {}); setupErr.news = an.error ? an.error.message : '';
     if (!quiet && (a.error || an.error)) log('setup check: ' + [setupErr.log, setupErr.news].filter(Boolean).join(' | '), 'err');
     allUsers.forEach(u => { u.streak = streakOf(D(u)); u.tags = (notes[u.id] || {}).tags || []; });
-    const lg = await sb.from('momentum_points').select('*').order('at', { ascending: false }).limit(20000);
+    const lg = can('points') ? await sb.from('momentum_points').select('*').order('at', { ascending: false }).limit(20000) : await skip();
     ledger = lg.error ? null : (lg.data || []);
-    const rj = await sb.from('momentum_points_rejects').select('*').order('at', { ascending: false }).limit(2000);
+    const rj = can('points') ? await sb.from('momentum_points_rejects').select('*').order('at', { ascending: false }).limit(2000) : await skip();
     rejects = rj.error ? [] : (rj.data || []);
-    const tm = await sb.from('momentum_admins').select('*').order('added_at', { ascending: true });
+    const tm = can('team') ? await sb.from('momentum_admins').select('*').order('added_at', { ascending: true }) : await skip();
     team = tm.error ? null : (tm.data || []); teamErr = tm.error ? tm.error.message : '';
-    const ps = await sb.from('momentum_push_subs').select('user_id');
+    const rl = can('team') ? await sb.from('momentum_roles').select('*') : await skip();
+    roles = rl.error ? [{ id: 'admin', name: 'Admin', perms: ALL(2), builtin: true }, { id: 'support', name: 'Support agent', perms: Object.assign(ALL(0), { support: 2 }), builtin: true }] : (rl.data || []).sort((x, y) => (y.builtin - x.builtin) || String(x.name).localeCompare(y.name));
+    const ap = await sb.from('momentum_approvals').select('*').order('requested_at', { ascending: false }).limit(200);
+    approvals = ap.error ? [] : (ap.data || []);
+    const nAp = approvals.filter(x => x.status === 'pending' && x.requested_by !== me.email).length, apEl = $('n-approvals');
+    if (apEl) { apEl.textContent = nAp || ''; apEl.classList.toggle('hot', nAp > 0); }
+    const ps = can('settings') ? await sb.from('momentum_push_subs').select('user_id') : await skip();
     pushSubs = ps.error ? null : (ps.data || []);
     $('n-users').textContent = users.length;
     if (!quiet) log(`loaded ${users.length} users${audit ? ', ' + audit.length + ' admin log entries' : ''}`, 'dim');
@@ -195,7 +225,9 @@
     log(line, 'cmd');
     $('term').classList.remove('closed');
     const [cmd, ...args] = line.split(/\s+/);
-    if (myRole === 'support' && !['help', '?', 'clear', 'support', 'tickets'].includes((cmd || '').toLowerCase())) { log('Support agents can use: support, tickets, clear. Everything else is for admins.', 'err'); return; }
+    const CMD_AREA = { tickets: ['support', 1], support: ['support', 1], points: ['points', 2], plan: ['users', 2], tag: ['users', 2], untag: ['users', 2], announce: ['news', 2], season: ['settings', 2], users: ['users', 1], open: ['users', 1], stats: ['users', 1], insights: ['users', 1], news: ['news', 1], activity: ['users', 1], rewards: ['users', 1], audit: ['log', 1], setup: ['settings', 2], overview: ['users', 1], team: ['team', 1], settings: ['settings', 1], safety: ['points', 1], approvals: ['points', 1] };
+    const need = CMD_AREA[(cmd || '').toLowerCase()];
+    if (need && !can(need[0], need[1])) { log(`Your role can't use "${cmd}" (needs ${need[1] > 1 ? 'edit' : 'view'} access to ${(AREAS.find(x => x[0] === need[0]) || [])[1] || need[0]}).`, 'err'); return; }
     switch ((cmd || '').toLowerCase()) {
       case 'tickets': { const ts = (window.MomentumSupport && MomentumSupport.tickets) || []; const open = ts.filter(t => t.status !== 'closed'); log(`${open.length} open ticket(s), ${ts.filter(t => MomentumSupport.unread(t)).length} need a reply`, 'ok'); open.slice(0, 15).forEach(t => log(`#${t.id}  ${t.email}  ${t.subject}`, 'dim')); break; }
       case 'team': location.hash = '#/team'; break;
@@ -234,7 +266,7 @@
         if (!body) { log('usage: announce <message>', 'err'); break; }
         await sendNews({ title: 'News from MOMENTUM', body, audience: 'all' }); break;
       }
-      case 'insights': case 'news': case 'support': case 'settings': case 'safety': location.hash = '#/' + cmd.toLowerCase(); break;
+      case 'insights': case 'news': case 'support': case 'settings': case 'safety': case 'approvals': location.hash = '#/' + cmd.toLowerCase(); break;
       case 'season': {
         const v = (args[0] || '').toLowerCase();
         if (!['christmas', 'off'].includes(v)) { log('usage: season christmas | season off', 'err'); break; }
@@ -246,7 +278,14 @@
   }
 
   /* ---------------- actions ---------------- */
+  async function askApproval(kind, u, payload, what) {
+    const { data: id, error } = await sb.rpc('momentum_request_approval', { p_kind: kind, p_user: u ? u.id : null, p_user_email: u ? u.email : null, p_payload: payload });
+    if (error) { toast('Could not ask for approval: ' + error.message, true); return false; }
+    log(`approval #${id} requested: ${what}`, 'ok'); toast('Sent for approval. Another admin needs to approve it (Approvals page).');
+    await load(true); return true;
+  }
   async function adjustPoints(u, n, reason) {
+    if (Math.abs(n) > 1000 && !access.owner) return askApproval('points', u, { pts: n, reason }, `${n > 0 ? '+' : ''}${n} points for ${u.email}`);
     const okSaved = await saveUser(u, d => {
       d.points = Math.max(0, (d.points | 0) + n);
       d.history = d.history || [];
@@ -315,11 +354,27 @@
     $('main').scrollTop = 0;
   }
   window.addEventListener('hashchange', go);
+  /** Remove the edit controls this person's role doesn't allow (the database refuses them anyway). */
+  const EDIT_ONLY = [
+    ['users', '[data-act="plan"], [data-act="profile"], [data-edit], [data-del], #note-save, #tag-in, [data-rm], #raw-save, #team-add-users'],
+    ['points', '[data-act="points"], [data-void], [data-pay]'],
+    ['health', '[data-pause], [data-del-med]'],
+    ['news', '#news-form, [data-end]'],
+    ['settings', '#season-form button[type=submit], #rules-form button[type=submit], #xmas-greet, #tu-add, #tu-del'],
+    ['team', '#team-add, .role-sel, [data-pause-member], [data-remove], #role-new, [data-role-edit], [data-role-copy], [data-role-del]']
+  ];
+  function enforce(root) {
+    if (!access) return;
+    root = root || $('main');
+    EDIT_ONLY.forEach(([area, sel]) => { if (!can(area, 2)) root.querySelectorAll(sel).forEach(el => el.remove()); });
+    if (!can('users', 2)) root.querySelectorAll('[data-act="delete"]').forEach(el => el.remove());
+    root.querySelectorAll('textarea#note-in, #raw').forEach(t => { if (!can('users', 2)) t.readOnly = true; });
+  }
   function render() {
     if (!me) return;
-    if (myRole === 'support' && route[0] !== 'support') { location.hash = '#/support'; return; }
-    const v = { safety: safetyPage, team: teamPage, overview, insights, support: () => window.MomentumSupport && MomentumSupport.page(route), settings: settingsPage, news: newsPage, users: usersPage, user: userPage, activity, rewards, medicines, audit: auditPage, setup: setupPage }[route[0]] || overview;
-    v();
+    if (!pageOk(route[0] || 'overview')) { location.hash = '#/' + firstPage(); return; }
+    const v = { approvals: approvalsPage, safety: safetyPage, team: teamPage, overview, insights, support: () => window.MomentumSupport && MomentumSupport.page(route), settings: settingsPage, news: newsPage, users: usersPage, user: userPage, activity, rewards, medicines, audit: auditPage, setup: setupPage }[route[0]] || overview;
+    v(); enforce();
   }
 
   /* ---------------- pages ---------------- */
@@ -402,12 +457,16 @@
         <div><h1>${esc(nameOf(u))} <span class="pill ${plan === 'plus' ? 'plus' : ''}">${esc(plan)}</span>${u.isTest ? ' <span class="pill test">test user</span>' : ''}</h1><div class="tags-row">${(u.tags || []).map(t => `<span class="pill tag">#${esc(t)}</span>`).join(' ')}${u.streak ? ` <span class="pill">🔥 ${u.streak}-day streak</span>` : ''}</div><div class="mono small muted">${esc(u.email)} · id ${esc(u.id.slice(0, 8))}… · joined ${fmtDate(u.created_at)} · seen ${ago(u.last_seen)}</div></div>
         <div class="acts"><button class="btn" data-act="points" type="button">± Points</button><button class="btn" data-act="plan" type="button">Change plan</button><button class="btn" data-act="profile" type="button">Edit profile</button><button class="btn btn-danger" data-act="delete" type="button">Delete data</button></div></div>
       <div class="kv"><div><span>Points</span><b>${(d.points | 0).toLocaleString('en-IN')}</b><span>${inr(d.points)}</span></div><div><span>Lifetime</span><b>${(d.lifetime | 0).toLocaleString('en-IN')}</b></div><div><span>Tasks</span><b>${(d.tasks || []).length}</b></div><div><span>Medicines</span><b>${(d.meds || []).length}</b></div><div><span>Adherence 7d</span><b>${adherence(d, 7)}</b></div><div><span>Active days 30d</span><b>${activeDays(d, 30)}</b></div></div>
-      <div class="tabs" role="tablist">${U_TABS.map(([k, l]) => `<button class="tab" role="tab" type="button" data-tab="${k}" aria-selected="${uTab === k}">${l}</button>`).join('')}</div>
+      <div class="tabs" role="tablist">${U_TABS.filter(([k]) => tabOk(k)).map(([k, l]) => `<button class="tab" role="tab" type="button" data-tab="${k}" aria-selected="${uTab === k}">${l}</button>`).join('')}</div>
       <div id="u-body"></div>`;
     document.querySelectorAll('.tab').forEach(b => b.addEventListener('click', () => { uTab = b.dataset.tab; history.replaceState(null, '', '#/user/' + u.id + '/' + uTab); userPage(); }));
     document.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => userAction(u, b.dataset.act)));
+    if (!tabOk(uTab)) uTab = 'overview';
+    if (u.masked) { const h = document.querySelector('.u-head .mono'); if (h) h.insertAdjacentHTML('beforeend', ' · <button class="btn btn-sm" id="reveal" type="button">👁 Reveal contact details</button>'); $('reveal').addEventListener('click', async () => { const { data, error } = await sb.rpc('momentum_reveal', { p_user: u.id }); if (error || !data) { toast('Could not reveal: ' + ((error && error.message) || 'not found'), true); return; } u.email = data.email; if (data.phone && D(u).caregiver) D(u).caregiver.phone = data.phone; u.masked = false; log(`revealed contact details of ${data.email} (logged)`, 'ok'); userPage(); }); }
     ({ overview: uOverview, timeline: uTimeline, notes: uNotes, support: uSupport, points: uPoints, tasks: uTasks, meds: uMeds, log: uLog, rewards: uRewards, wardrobe: uWardrobe, settings: uSettings, admin: uAdmin, raw: uRaw }[uTab] || uOverview)(u, $('u-body'));
+    enforce();
   }
+  const tabOk = k => ({ meds: can('health'), log: can('health'), support: can('support'), admin: can('log'), raw: can('users', 2) && can('health'), points: true }[k] !== false);
   function adherence(d, n) {
     let t = 0, ok = 0;
     for (let i = 0; i < n; i++) { const dl = (d.log || {})[daysAgo(i)]; if (!dl) continue; Object.values(dl.doses || {}).forEach(v => { t++; if (v === 'taken') ok++; }); }
@@ -426,6 +485,7 @@
     if (act === 'delete') return modal('Delete this user\'s data?', `<p class="muted">This deletes <b>${esc(u.email)}</b>'s tasks, medicines, points and history from the server. Their login stays; the app starts fresh for them. Type <b class="mono">delete</b> to confirm.</p><label>Confirm<input name="c" autocomplete="off"></label>`,
       async v => {
         if (v('c') !== 'delete') return 'Type delete to confirm.';
+        if (!access.owner) { await askApproval('delete', u, {}, 'delete data of ' + u.email); return; }
         const { error } = await sb.from('momentum_users').delete().eq('id', u.id);
         if (error) return error.message;
         await sb.from('momentum_admin_log').insert({ admin_email: me.email, user_id: u.id, user_email: u.email, action: 'delete', detail: {} });
@@ -439,7 +499,6 @@
     el.querySelectorAll('tr[data-t]').forEach(tr => tr.addEventListener('click', () => { location.hash = '#/support/' + tr.dataset.t; }));
   }
   /* ---------------- admin team: roles and what each person has done ---------------- */
-  const ROLES = { admin: 'Admin · full access', support: 'Support agent · tickets only' };
   async function teamLog(action, email, detail) {
     const entry = { admin_email: me.email, user_id: null, user_email: email, action, detail: detail || {} };
     await sb.from('momentum_admin_log').insert(entry);
@@ -451,71 +510,141 @@
     const msgs = await sb.from('momentum_ticket_msgs').select('author,from_admin,at').eq('from_admin', true);
     const replies = msgs.error ? [] : (msgs.data || []);
     const log_ = audit || [], emails = new Set(team.map(t => t.email.toLowerCase()));
-    const rows = team.map(t => Object.assign({ owner: false }, t));
-    // people who used the console but aren't in the list are the built-in owner(s)
-    [...new Set(log_.map(a => (a.admin_email || '').toLowerCase()).concat(me.email.toLowerCase()))].filter(e => e && !emails.has(e)).forEach(e => rows.unshift({ email: e, name: e === me.email.toLowerCase() ? 'You' : '', role: 'admin', owner: true }));
+    const rows = team.map(t => Object.assign({}, t));
+    // people who used the console but aren't on the list are built-in owners
+    [...new Set(log_.map(a => (a.admin_email || '').toLowerCase()).concat(me.email.toLowerCase()))].filter(e => e && !emails.has(e) && (e !== me.email.toLowerCase() || access.owner)).forEach(e => rows.unshift({ email: e, name: e === me.email.toLowerCase() ? 'You' : '', role: 'admin', owner: true, builtinOwner: true }));
+    const roleName = id => (roles.find(r => r.id === id) || {}).name || id;
     const stat = e => {
       const mine = log_.filter(a => (a.admin_email || '').toLowerCase() === e);
-      const ts = (window.MomentumSupport && MomentumSupport.tickets) || [];
       return {
         solved: mine.filter(a => a.action === 'support.solved').length,
         replies: replies.filter(m => (m.author || '').toLowerCase() === e).length,
-        open: ts.filter(t => t.status !== 'closed' && (t.claimed_by || '').toLowerCase() === e).length,
-        changes: mine.filter(a => !/^(support\.|admin\.login|team\.)/.test(a.action)).length,
+        changes: mine.filter(a => !/^(support\.|admin\.login|team\.|role\.|reveal|approval\.)/.test(a.action)).length,
         logins: mine.filter(a => a.action === 'admin.login').length,
         last: (mine.find(a => a.action !== 'admin.login') || mine[0] || {}).at
       };
     };
-    const teamActs = log_.filter(a => /^(team\.|admin\.login|support\.solved|support\.reopened)/.test(a.action)).slice(0, 60);
-    const label = a => ({ 'team.added': 'added', 'team.role': 'changed the role of', 'team.removed': 'removed', 'team.paused': 'paused', 'team.resumed': 'resumed', 'admin.login': 'logged in', 'support.solved': 'solved a ticket from', 'support.reopened': 'reopened a ticket from' })[a.action] || a.action;
+    const lv = (r, a) => ((r.perms || {})[a] | 0);
+    const chip = n => n >= 2 ? '<span class="lv lv2">Edit</span>' : n ? '<span class="lv lv1">View</span>' : '<span class="lv lv0">—</span>';
+    const teamActs = log_.filter(a => /^(team\.|role\.|admin\.login|support\.solved|support\.reopened|approval\.|reveal)/.test(a.action)).slice(0, 60);
+    const label = a => ({ 'team.added': 'added', 'team.role': 'changed the role of', 'team.removed': 'removed', 'team.paused': 'paused', 'team.resumed': 'resumed', 'admin.login': 'logged in', 'support.solved': 'solved a ticket from', 'support.reopened': 'reopened a ticket from', 'role.created': 'created the role', 'role.changed': 'changed the role', 'role.deleted': 'deleted the role', 'approval.requested': 'asked for approval for', 'approval.approved': 'approved a request for', 'approval.rejected': 'rejected a request for', reveal: 'revealed the contact details of' })[a.action] || a.action;
     main.innerHTML = `<div class="crumbs">~/team</div><h1>Admin team</h1>
-      <p class="muted"><b>Admins</b> can see and change everything. <b>Support agents</b> only see the Support inbox: they can read tickets, reply and mark them solved, but can't open the user list, edit points or data, send announcements or change settings. The database itself enforces this, not just the screen.</p>
-      <section class="card" style="margin-top:12px"><div class="card-head"><h2>Add a person</h2></div>
+      <p class="muted">Give each person a <b>role</b>. A role decides what they can <b>view</b> and <b>edit</b> in every area, and the database enforces it. Nobody can give more access than they have, change their own access, or change an owner.</p>
+      <section class="card" style="margin-top:12px"><div class="card-head"><h2>Roles (${roles.length})</h2><button class="btn btn-primary btn-sm" id="role-new" type="button">+ New role</button></div>
+        <div class="table-wrap"><table class="roles"><thead><tr><th>Role</th>${AREAS.map(([, l]) => `<th class="c">${esc(l.split(' ')[0])}</th>`).join('')}<th class="r">People</th><th></th></tr></thead><tbody>
+        ${roles.map(r => `<tr data-role="${esc(r.id)}"><td><b>${esc(r.name)}</b>${r.builtin ? ' <span class="pill">built-in</span>' : ''}</td>${AREAS.map(([a]) => `<td class="c">${chip(lv(r, a))}</td>`).join('')}<td class="r num">${team.filter(t => t.role === r.id).length}</td>
+          <td style="white-space:nowrap"><button class="btn btn-sm" data-role-copy="${esc(r.id)}" type="button">Copy</button>${r.builtin ? '' : ` <button class="btn btn-sm" data-role-edit="${esc(r.id)}" type="button">Edit</button> <button class="btn btn-sm btn-danger" data-role-del="${esc(r.id)}" type="button">Delete</button>`}</td></tr>`).join('')}
+        </tbody></table></div></section>
+      <section class="card" style="margin-top:14px"><div class="card-head"><h2>Add a person</h2></div>
         <form id="team-add" class="grid" style="grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;align-items:end">
           <label>Email<input name="email" type="email" required placeholder="name@example.com"></label>
           <label>Name<input name="name" placeholder="Their name"></label>
-          <label>Role<select name="role"><option value="support">Support agent (tickets only)</option><option value="admin">Admin (full access)</option></select></label>
+          <label>Role<select name="role">${roles.map(r => `<option value="${esc(r.id)}" ${r.id === 'support' ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</select></label>
           <div class="toolbar"><button class="btn btn-primary" type="submit">Add</button></div></form>
         <p class="small dim">They then open this console, choose <b>First time? Create your admin login</b>, and sign up with that email.</p></section>
       <section class="card" style="margin-top:14px"><div class="card-head"><h2>Team (${rows.length})</h2></div><div class="table-wrap"><table id="team-table">
         <thead><tr><th>Person</th><th>Role</th><th class="r">Tickets solved</th><th class="r">Replies</th><th class="r">Changes to users</th><th class="r">Logins</th><th>Last active</th><th></th></tr></thead><tbody>
-        ${rows.map(t => { const e = t.email.toLowerCase(), s = stat(e); return `<tr data-email="${esc(e)}"><td><b>${esc(t.name || '')}</b><div class="small dim mono">${esc(t.email)}</div>${t.owner ? '' : `<div class="small dim">added ${t.added_at ? fmtTime(t.added_at) : ''}${t.added_by ? ' by ' + esc(t.added_by) : ''}</div>`}</td>
-          <td>${t.owner ? '<span class="pill ok">owner</span>' : `<select class="role-sel" aria-label="Role" ${e === me.email.toLowerCase() ? 'disabled' : ''}>${Object.keys(ROLES).map(k => `<option value="${k}" ${t.role === k ? 'selected' : ''}>${k === 'admin' ? 'Admin' : 'Support'}</option>`).join('')}</select>${t.active === false ? ' <span class="pill bad">paused</span>' : ''}`}</td>
+        ${rows.map(t => { const e = t.email.toLowerCase(), s = stat(e), mine = e === me.email.toLowerCase(), locked = mine || (t.owner && !access.owner); return `<tr data-email="${esc(e)}"><td><b>${esc(t.name || '')}</b><div class="small dim mono">${esc(t.email)}</div>${t.builtinOwner ? '' : `<div class="small dim">added ${t.added_at ? fmtTime(t.added_at) : ''}${t.added_by ? ' by ' + esc(t.added_by) : ''}</div>`}</td>
+          <td>${t.owner ? '<span class="pill ok">owner</span> ' : ''}${t.builtinOwner || locked ? `<span class="pill">${esc(roleName(t.role))}</span>` : `<select class="role-sel" aria-label="Role">${roles.map(r => `<option value="${esc(r.id)}" ${t.role === r.id ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</select>`}${t.active === false ? ' <span class="pill bad">paused</span>' : ''}</td>
           <td class="r num">${s.solved}</td><td class="r num">${s.replies}</td><td class="r num">${s.changes}</td><td class="r num">${s.logins}</td>
           <td class="small">${s.last ? ago(s.last) : '—'}</td>
-          <td>${t.owner || e === me.email.toLowerCase() ? '' : `<span style="white-space:nowrap"><button class="btn btn-sm" data-pause type="button">${t.active === false ? 'Resume' : 'Pause'}</button> <button class="btn btn-sm btn-danger" data-remove type="button">Remove</button></span>`}</td></tr>`; }).join('')}
+          <td>${t.builtinOwner || locked ? '' : `<span style="white-space:nowrap"><button class="btn btn-sm" data-pause-member type="button">${t.active === false ? 'Resume' : 'Pause'}</button> <button class="btn btn-sm btn-danger" data-remove type="button">Remove</button></span>`}</td></tr>`; }).join('')}
         </tbody></table></div></section>
-      <section class="card" style="margin-top:14px"><div class="card-head"><h2>Team activity</h2><a class="small" href="#/audit">Full admin log →</a></div>
-        ${teamActs.length ? `<ul class="feed">${teamActs.map(a => `<li><span class="small dim">${fmtTime(a.at)}</span> <b>${esc(a.admin_email)}</b> ${esc(label(a))} ${a.user_email ? '<span class="mono">' + esc(a.user_email) + '</span>' : ''}${a.action === 'team.added' || a.action === 'team.role' ? ' as <b>' + esc((a.detail || {}).role || '') + '</b>' : ''}${a.detail && a.detail.subject ? ' · ' + esc(a.detail.subject) : ''}</li>`).join('')}</ul>` : '<p class="empty">Nothing yet.</p>'}</section>`;
-    $('team-add').addEventListener('submit', async e => {
-      e.preventDefault(); const f = e.target, email = f.email.value.trim().toLowerCase(), role = f.role.value;
+      <section class="card" style="margin-top:14px"><div class="card-head"><h2>Team activity</h2>${can('log') ? '<a class="small" href="#/audit">Full admin log →</a>' : ''}</div>
+        ${teamActs.length ? `<ul class="feed">${teamActs.map(a => `<li><span class="small dim">${fmtTime(a.at)}</span> <b>${esc(a.admin_email)}</b> ${esc(label(a))} ${a.user_email ? '<span class="mono">' + esc(a.user_email) + '</span>' : ''}${(a.detail || {}).role ? ' as <b>' + esc(roleName(a.detail.role)) + '</b>' : ''}${(a.detail || {}).name && /^role\./.test(a.action) ? ' <b>' + esc(a.detail.name) + '</b>' : ''}${a.detail && a.detail.subject ? ' · ' + esc(a.detail.subject) : ''}</li>`).join('')}</ul>` : '<p class="empty">Nothing yet.</p>'}</section>`;
+
+    const fail = (what, error) => { toast(`${what}: ${error.message}`, true); log(`${what}: ${error.message}`, 'err'); };
+    const f = $('team-add');
+    if (f) f.addEventListener('submit', async e => {
+      e.preventDefault(); const email = f.email.value.trim().toLowerCase(), role = f.role.value;
       if (rows.some(r => r.email.toLowerCase() === email)) { toast('That person is already on the team.', true); return; }
       const row = { email, name: f.name.value.trim(), role, active: true, added_by: me.email, added_at: new Date().toISOString() };
       const { error } = await sb.from('momentum_admins').insert(row);
-      if (error) { toast('Could not add: ' + error.message, true); log('team add failed: ' + error.message, 'err'); return; }
-      await teamLog('team.added', email, { role, name: row.name }); log(`team · added ${email} as ${role}`, 'ok'); toast(`Added ${email} as ${role === 'admin' ? 'an admin' : 'a support agent'}.`);
+      if (error) return fail('Could not add', error);
+      await teamLog('team.added', email, { role, name: row.name }); log(`team · added ${email} as ${roleName(role)}`, 'ok'); toast(`Added ${email} as ${roleName(role)}.`);
       await load(true); teamPage();
     });
     main.querySelectorAll('tr[data-email]').forEach(tr => {
       const email = tr.dataset.email, sel = tr.querySelector('.role-sel'), t = team.find(x => x.email.toLowerCase() === email);
       if (sel && t) sel.addEventListener('change', async () => {
-        if (!confirm(`Make ${email} ${sel.value === 'admin' ? 'an ADMIN (full access)' : 'a SUPPORT AGENT (tickets only)'}?`)) { sel.value = t.role; return; }
+        if (!confirm(`Give ${email} the role "${roleName(sel.value)}"?`)) { sel.value = t.role; return; }
         const { error } = await sb.from('momentum_admins').update({ role: sel.value }).eq('email', t.email);
-        if (error) { toast('Not changed: ' + error.message, true); sel.value = t.role; return; }
-        await teamLog('team.role', email, { role: sel.value, was: t.role }); log(`team · ${email} is now ${sel.value}`, 'ok'); toast('Role changed. It applies the next time they load the console.'); await load(true); teamPage();
+        if (error) { sel.value = t.role; return fail('Not changed', error); }
+        await teamLog('team.role', email, { role: sel.value, was: t.role }); log(`team · ${email} is now ${roleName(sel.value)}`, 'ok'); toast('Role changed. It applies the next time they load the console.'); await load(true); teamPage();
       });
-      const pb = tr.querySelector('[data-pause]'); if (pb && t) pb.addEventListener('click', async () => {
+      const pb = tr.querySelector('[data-pause-member]'); if (pb && t) pb.addEventListener('click', async () => {
         const active = t.active === false;
         const { error } = await sb.from('momentum_admins').update({ active }).eq('email', t.email);
-        if (error) { toast(error.message, true); return; }
+        if (error) return fail('Not changed', error);
         await teamLog(active ? 'team.resumed' : 'team.paused', email, { role: t.role }); log(`team · ${active ? 'resumed' : 'paused'} ${email}`, 'ok'); await load(true); teamPage();
       });
       const rb = tr.querySelector('[data-remove]'); if (rb && t) rb.addEventListener('click', async () => {
         if (!confirm(`Remove ${email} from the team? They lose access straight away.`)) return;
         const { error } = await sb.from('momentum_admins').delete().eq('email', t.email);
-        if (error) { toast(error.message, true); return; }
+        if (error) return fail('Not removed', error);
         await teamLog('team.removed', email, { role: t.role }); log(`team · removed ${email}`, 'ok'); toast('Removed.'); await load(true); teamPage();
       });
+    });
+    const nb = $('role-new'); if (nb) nb.addEventListener('click', () => roleEditor(null));
+    main.querySelectorAll('[data-role-edit]').forEach(b => b.addEventListener('click', () => roleEditor(roles.find(r => r.id === b.dataset.roleEdit), false)));
+    main.querySelectorAll('[data-role-copy]').forEach(b => b.addEventListener('click', () => roleEditor(roles.find(r => r.id === b.dataset.roleCopy), true)));
+    main.querySelectorAll('[data-role-del]').forEach(b => b.addEventListener('click', async () => {
+      const r = roles.find(x => x.id === b.dataset.roleDel);
+      if (!confirm(`Delete the role "${r.name}"?`)) return;
+      const { error } = await sb.from('momentum_roles').delete().eq('id', r.id);
+      if (error) return fail('Not deleted', error);
+      await teamLog('role.deleted', null, { name: r.name }); log(`roles · deleted ${r.name}`, 'ok'); await load(true); teamPage();
+    }));
+    enforce();
+  }
+
+  /** Make or change a role: pick No access / View / Edit for each area (never more than you have). */
+  function roleEditor(base, copy) {
+    const editing = base && !copy;
+    const name = base ? (copy ? base.name + ' (copy)' : base.name) : '';
+    const mine = a => access.owner ? 2 : ((access.perms || {})[a] | 0);
+    const grid = AREAS.map(([a, l, hint]) => { const cur = Math.min(base ? ((base.perms || {})[a] | 0) : 0, mine(a)); return `<div class="perm-row"><div><b>${esc(l)}</b><span class="small dim">${esc(hint)}</span></div><div class="seg" role="radiogroup" aria-label="${esc(l)}">${[[0, 'No access'], [1, 'View'], [2, 'Edit']].map(([n, t]) => `<label class="seg-opt${n > mine(a) ? ' off' : ''}"><input type="radio" name="p-${a}" value="${n}" ${n === cur ? 'checked' : ''} ${n > mine(a) ? 'disabled' : ''}><span>${t}</span></label>`).join('')}</div></div>`; }).join('');
+    modal(editing ? 'Edit role' : 'New role', `<label>Role name<input name="rname" maxlength="40" value="${esc(name)}" placeholder="e.g. Support lead" required></label>
+      <div class="perm-grid">${grid}</div>
+      <p class="small dim">Greyed-out choices are more than your own access. Editing users includes their health data, so it needs Health at least on View.</p>`,
+      async v => {
+        const rname = v('rname').trim(); if (!rname) return 'Give the role a name.';
+        const perms = Object.fromEntries(AREAS.map(([a]) => [a, +((document.querySelector(`.modal input[name="p-${a}"]:checked`) || {}).value || 0)]));
+        if (perms.users === 2 && !perms.health) return 'Editing users needs Health on at least View.';
+        if (!Object.values(perms).some(Boolean)) return 'Give the role access to at least one area.';
+        const id = editing ? base.id : rname.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) + '-' + Date.now().toString(36).slice(-4);
+        const { error } = editing ? await sb.from('momentum_roles').update({ name: rname, perms }).eq('id', id) : await sb.from('momentum_roles').insert({ id, name: rname, perms, created_by: me.email });
+        if (error) return error.message;
+        await teamLog(editing ? 'role.changed' : 'role.created', null, { name: rname, perms });
+        log(`roles · ${editing ? 'changed' : 'created'} ${rname}: ${AREAS.map(([a]) => a + '=' + ['none', 'view', 'edit'][perms[a]]).join(' ')}`, 'ok');
+        toast(`Role "${rname}" saved.`); await load(true); teamPage();
+      }, editing ? 'Save role' : 'Create role');
+  }
+
+  /* ---------------- approvals: a second person signs off risky actions ---------------- */
+  function approvalsPage() {
+    const main = $('main'), pending = approvals.filter(a => a.status === 'pending'), done = approvals.filter(a => a.status !== 'pending').slice(0, 30);
+    const what = a => a.kind === 'points' ? `${a.payload.pts > 0 ? '+' : ''}${(a.payload.pts | 0).toLocaleString('en-IN')} points · ${esc(a.payload.reason || '')}` : a.kind === 'delete' ? 'Delete all their app data' : `Mark ${(a.payload.ids || []).length} payout(s) as paid${a.payload.total ? ' · ₹' + a.payload.total : ''}`;
+    const canDo = a => a.requested_by.toLowerCase() !== me.email.toLowerCase() && can(a.kind === 'delete' ? 'users' : 'points', 2);
+    main.innerHTML = `<div class="crumbs">~/approvals</div><h1>Approvals</h1>
+      <p class="muted">Big point changes (over 1,000), deleting someone's data, and payouts need a second person. You can't approve your own request. Owners can act directly.</p>
+      <section class="card" style="margin-top:12px"><div class="card-head"><h2>Waiting (${pending.length})</h2></div>
+        ${pending.length ? `<div class="table-wrap"><table><tbody>${pending.map(a => `<tr data-ap="${a.id}"><td class="small">${fmtTime(a.requested_at)}</td><td><span class="pill warn">${esc(a.kind)}</span></td><td class="mono small">${esc(a.user_email || '—')}</td><td>${what(a)}</td><td class="small">asked by <b>${esc(a.requested_by)}</b></td>
+          <td style="white-space:nowrap">${canDo(a) ? '<button class="btn btn-sm btn-primary" data-ok type="button">Approve</button> <button class="btn btn-sm" data-no type="button">Reject</button>' : '<span class="small dim">' + (a.requested_by.toLowerCase() === me.email.toLowerCase() ? 'waiting for someone else' : 'needs edit access') + '</span>'}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">Nothing waiting. 🎉</p>'}</section>
+      <section class="card" style="margin-top:14px"><div class="card-head"><h2>Recently decided</h2></div>
+        ${done.length ? `<div class="table-wrap"><table><tbody>${done.map(a => `<tr><td class="small">${fmtTime(a.decided_at)}</td><td><span class="pill ${a.status === 'approved' ? 'ok' : 'bad'}">${esc(a.status)}</span></td><td class="mono small">${esc(a.user_email || '—')}</td><td>${what(a)}</td><td class="small">asked by ${esc(a.requested_by)} · ${esc(a.status)} by <b>${esc(a.decided_by || '')}</b>${a.note ? ' · ' + esc(a.note) : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">Nothing yet.</p>'}</section>`;
+    main.querySelectorAll('tr[data-ap]').forEach(tr => {
+      const a = approvals.find(x => String(x.id) === tr.dataset.ap);
+      const decide = async ok => {
+        const note = ok ? null : (prompt('Why are you rejecting it? (optional)') || null);
+        const { data, error } = await sb.rpc('momentum_decide', { p_id: a.id, p_ok: ok, p_note: note });
+        if (error || data !== 'ok') { toast((error && error.message) || data, true); return; }
+        log(`approval #${a.id} ${ok ? 'approved' : 'rejected'} (${a.kind} for ${a.user_email || '—'})`, 'ok'); toast(ok ? 'Approved and done.' : 'Rejected.');
+        await load(true); approvalsPage();
+      };
+      const y = tr.querySelector('[data-ok]'), n = tr.querySelector('[data-no]');
+      if (y) y.addEventListener('click', () => { if (confirm(`Approve: ${a.kind} for ${a.user_email || 'payouts'}?`)) decide(true); });
+      if (n) n.addEventListener('click', () => decide(false));
     });
   }
   /* ---------------- settings: seasonal events ---------------- */
@@ -699,7 +828,7 @@
       <section class="card" style="margin-top:14px"><div class="card-head"><h2>Photo proof (last 7 days)</h2></div>
         ${proofs.length ? `<div class="proofs">${proofs.map(r => `<figure data-id="${r.id}"><div class="ph" data-path="${esc(r.proof)}">…</div><figcaption><b>${esc(r.label)}</b><span class="small dim">${esc(em(r.user_id))} · ${fmtTime(r.at)} · +${r.pts}</span><button class="btn btn-sm btn-danger" type="button" data-void="${r.id}">Not real: remove points</button></figcaption></figure>`).join('')}</div>` : '<p class="empty">No photos yet.</p>'}</section>
       <section class="card" style="margin-top:14px"><div class="card-head"><h2>Payouts to send (this month)</h2><span class="dim small">only these were checked by the server</span></div>
-        ${payouts.length ? `<div class="table-wrap"><table><thead><tr><th>When</th><th>Person</th><th>Reward</th><th class="r">Value</th><th>UPI</th></tr></thead><tbody>${payouts.map(r => `<tr><td class="small">${fmtTime(r.at)}</td><td class="mono small">${esc(em(r.user_id))}</td><td>${esc(r.label)}</td><td class="r num">₹${Number(r.value_inr || 0)}</td><td class="mono small">${esc((r.meta || {}).upi || 'coupon')}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">No rewards claimed this month.</p>'}</section>
+        ${payouts.length ? `<div class="table-wrap"><table><thead><tr><th>When</th><th>Person</th><th>Reward</th><th class="r">Value</th><th>UPI</th><th>Paid</th></tr></thead><tbody>${payouts.map(r => { const asked = approvals.some(a => a.kind === 'payout' && a.status === 'pending' && (a.payload.ids || []).includes(r.id)); return `<tr><td class="small">${fmtTime(r.at)}</td><td class="mono small">${esc(em(r.user_id))}</td><td>${esc(r.label)}</td><td class="r num">₹${Number(r.value_inr || 0)}</td><td class="mono small">${esc((r.meta || {}).upi || 'coupon')}</td><td>${r.paid_at ? `<span class="pill ok">paid</span> <span class="small dim">${fmtTime(r.paid_at)}${r.paid_by ? ' · ' + esc(r.paid_by) : ''}</span>` : asked ? '<span class="pill warn">waiting for approval</span>' : `<button class="btn btn-sm" data-pay="${r.id}" type="button">Mark paid</button>`}</td></tr>`; }).join('')}</tbody></table></div>` : '<p class="empty">No rewards claimed this month.</p>'}</section>
       <section class="card" style="margin-top:14px"><div class="card-head"><h2>Blocked attempts</h2><span class="dim small">latest 30</span></div>
         ${rejects.length ? `<div class="table-wrap"><table><tbody>${rejects.slice(0, 30).map(r => `<tr><td class="small">${fmtTime(r.at)}</td><td class="mono small">${esc(em(r.user_id))}</td><td class="small">${esc(r.kind || '')}</td><td>${esc(r.reason)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">None.</p>'}</section>`;
     main.querySelectorAll('tr[data-u]').forEach(tr => tr.addEventListener('click', () => { location.hash = '#/user/' + tr.dataset.u; }));
@@ -707,11 +836,23 @@
       const { data } = await sb.storage.from('momentum-proof').createSignedUrl(el.dataset.path, 600);
       el.innerHTML = data ? `<img alt="Proof photo" src="${esc(data.signedUrl)}">` : '<span class="dim small">photo gone</span>';
     });
+    main.querySelectorAll('[data-pay]').forEach(b => b.addEventListener('click', async () => {
+      const r = ledger.find(x => String(x.id) === b.dataset.pay); if (!r) return;
+      if (!access.owner) { await askApproval('payout', allUsers.find(x => x.id === r.user_id) || { id: r.user_id, email: em(r.user_id) }, { ids: [r.id], total: Number(r.value_inr || 0), reward: r.label }, `payout ₹${r.value_inr} to ${em(r.user_id)}`); return safetyPage(); }
+      if (!confirm(`Mark ₹${r.value_inr} (${r.label}) as paid?`)) return;
+      const now = new Date().toISOString();
+      const { error } = await sb.from('momentum_points').update({ paid_at: now, paid_by: me.email }).eq('id', r.id);
+      if (error) { toast(error.message, true); return; }
+      r.paid_at = now; r.paid_by = me.email;
+      await sb.from('momentum_admin_log').insert({ admin_email: me.email, user_id: r.user_id, user_email: em(r.user_id), action: 'payout.paid', detail: { reward: r.label, inr: r.value_inr } });
+      log(`payout · ₹${r.value_inr} to ${em(r.user_id)} marked paid`, 'ok'); safetyPage();
+    }));
     main.querySelectorAll('[data-void]').forEach(b => b.addEventListener('click', async () => {
       const r = ledger.find(x => String(x.id) === b.dataset.void);
       if (!r || !confirm(`Remove ${r.pts} points for "${r.label}"? The person's app will update.`)) return;
       if (await voidRow(r, 'photo did not show it')) { toast('Points removed.'); safetyPage(); }
     }));
+    enforce();
   }
   function todayList(d) {
     const dl = (d.log || {})[today()] || {};
@@ -757,10 +898,10 @@
     const ms = D(u).meds || [];
     el.innerHTML = `<section class="card"><div class="card-head"><h2>Medicines (${ms.length})</h2><span class="small warn" style="color:var(--warn)">Health data: view only when helping the user.</span></div>${ms.length ? `<div class="table-wrap"><table><thead><tr><th>Medicine</th><th>Dose</th><th>Times</th><th>Note</th><th>Taken (7d)</th><th>Status</th><th></th></tr></thead><tbody>${ms.map(m => {
       let t = 0, ok = 0; for (let i = 0; i < 7; i++) { const dl = (D(u).log || {})[daysAgo(i)] || {}; (m.times || []).forEach(tm => { const v = (dl.doses || {})[m.id + '@' + tm]; if (v) { t++; if (v === 'taken') ok++; } }); }
-      return `<tr><td><b>${esc(m.name)}</b></td><td>${esc(m.dose || '')}</td><td class="mono">${esc((m.times || []).join(', '))}</td><td class="wrap dim">${esc(m.note || '')}</td><td class="num">${ok}/${t}</td><td>${m.paused ? '<span class="pill warn">paused</span>' : '<span class="pill ok">active</span>'}</td><td><button class="btn btn-sm" data-pause="${esc(m.id)}" type="button">${m.paused ? 'Resume' : 'Pause'}</button> <button class="btn btn-sm btn-danger" data-del="${esc(m.id)}" type="button">Remove</button></td></tr>`;
+      return `<tr><td><b>${esc(m.name)}</b></td><td>${esc(m.dose || '')}</td><td class="mono">${esc((m.times || []).join(', '))}</td><td class="wrap dim">${esc(m.note || '')}</td><td class="num">${ok}/${t}</td><td>${m.paused ? '<span class="pill warn">paused</span>' : '<span class="pill ok">active</span>'}</td><td><button class="btn btn-sm" data-pause="${esc(m.id)}" type="button">${m.paused ? 'Resume' : 'Pause'}</button> <button class="btn btn-sm btn-danger" data-del-med="${esc(m.id)}" type="button">Remove</button></td></tr>`;
     }).join('')}</tbody></table></div>` : '<p class="empty">No medicines.</p>'}<p class="muted small" style="margin:10px 0 0">Only the user (with their doctor) should change doses or times. Pause or remove here only if they ask support to.</p></section>`;
     el.querySelectorAll('[data-pause]').forEach(b => b.addEventListener('click', async () => { const m = ms.find(x => x.id === b.dataset.pause); await saveUser(u, x => { const y = x.meds.find(z => z.id === m.id); y.paused = !y.paused; }, m.paused ? 'med.resume' : 'med.pause', { medicine: m.name }); }));
-    el.querySelectorAll('[data-del]').forEach(b => b.addEventListener('click', () => { const m = ms.find(x => x.id === b.dataset.del); modal('Remove medicine?', `<p class="muted">Remove <b>${esc(m.name)}</b> from this user's schedule? Do this only if the user asked.</p>`, async () => { await saveUser(u, x => { x.meds = x.meds.filter(z => z.id !== m.id); }, 'med.remove', { medicine: m.name }); }, 'Remove'); }));
+    el.querySelectorAll('[data-del-med]').forEach(b => b.addEventListener('click', () => { const m = ms.find(x => x.id === b.dataset.del); modal('Remove medicine?', `<p class="muted">Remove <b>${esc(m.name)}</b> from this user's schedule? Do this only if the user asked.</p>`, async () => { await saveUser(u, x => { x.meds = x.meds.filter(z => z.id !== m.id); }, 'med.remove', { medicine: m.name }); }, 'Remove'); }));
   }
   function uLog(u, el) {
     const d = D(u), keys = Object.keys(d.log || {}).sort().reverse();
@@ -967,7 +1108,7 @@
     await load(true); setupPage();
   }
   const SQL = `-- MOMENTUM admin: editing, admin log, notes & tags, announcements, phone notifications, test users,
--- admin team & roles, Christmas settings, support tickets
+-- admin team & custom roles, approvals, Christmas settings, support tickets, verified points
 -- Run in Supabase → SQL Editor. Safe to run again.
 alter table public.momentum_users add column if not exists admin_rev integer not null default 0;
 
@@ -1553,6 +1694,285 @@ grant execute on function public.momentum_balance(), public.momentum_earn(text, 
   public.momentum_redeem(text, text, text), public.momentum_care_link() to authenticated;
 grant execute on function public.momentum_care_view(text), public.momentum_care_confirm(text, text) to anon, authenticated;
 grant update (payout_pct, daily_max, spot_check_pct) on public.momentum_settings to authenticated;
+
+-- Custom roles ---------------------------------------------------------------
+-- Each role sets every area to 0 (no access), 1 (view) or 2 (edit). The database checks these
+-- on every request. Nobody can give a role more access than they have themselves.
+-- Areas: support, users, health, points, news, settings, team, log
+create table if not exists public.momentum_roles (
+  id text primary key,
+  name text not null,
+  perms jsonb not null default '{}'::jsonb,
+  builtin boolean not null default false,
+  created_by text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+alter table public.momentum_roles enable row level security;
+insert into public.momentum_roles (id, name, perms, builtin) values
+  ('admin', 'Admin', '{"support":2,"users":2,"health":2,"points":2,"news":2,"settings":2,"team":2,"log":2}', true),
+  ('support', 'Support agent', '{"support":2,"users":0,"health":0,"points":0,"news":0,"settings":0,"team":0,"log":0}', true)
+on conflict (id) do update set name = excluded.name, perms = excluded.perms, builtin = true;
+alter table public.momentum_admins drop constraint if exists momentum_admins_role_check;
+-- whoever was on the admin list before roles existed is an owner
+alter table public.momentum_admins add column if not exists owner boolean not null default true;
+alter table public.momentum_admins alter column owner set default false;
+update public.momentum_admins set role = 'admin' where role is null or role not in (select id from public.momentum_roles);
+do $do$
+begin
+  if not exists (select 1 from pg_constraint where conname = 'momentum_admins_role_fk') then
+    alter table public.momentum_admins add constraint momentum_admins_role_fk foreign key (role) references public.momentum_roles (id) on update cascade;
+  end if;
+end $do$;
+
+create or replace function public.momentum_owner() returns boolean
+language sql stable security definer set search_path = public as $fn$
+  select coalesce(public.momentum_is_owner(), false) or exists (select 1 from public.momentum_admins
+    where lower(email) = lower(coalesce(auth.jwt() ->> 'email', '')) and active and owner)
+$fn$;
+create or replace function public.momentum_level(p_area text) returns int
+language sql stable security definer set search_path = public as $fn$
+  select case when public.momentum_owner() then 2 else coalesce((
+    select least(2, greatest(0, coalesce((r.perms ->> p_area)::int, 0)))
+    from public.momentum_admins a join public.momentum_roles r on r.id = a.role
+    where lower(a.email) = lower(coalesce(auth.jwt() ->> 'email', '')) and a.active limit 1), 0) end
+$fn$;
+create or replace function public.momentum_can(p_area text, p_level int default 1) returns boolean
+language sql stable security definer set search_path = public as $fn$ select public.momentum_level(p_area) >= p_level $fn$;
+create or replace function public.momentum_is_team() returns boolean
+language sql stable security definer set search_path = public as $fn$
+  select public.momentum_owner() or exists (select 1 from public.momentum_admins where lower(email) = lower(coalesce(auth.jwt() ->> 'email', '')) and active)
+$fn$;
+-- "full admin" = edit on every area (the old admin checks keep working with this meaning)
+create or replace function public.is_momentum_admin() returns boolean
+language sql stable security definer set search_path = public as $fn$
+  select public.momentum_owner() or (select bool_and(public.momentum_level(a) = 2)
+    from unnest(array['support', 'users', 'health', 'points', 'news', 'settings', 'team', 'log']) a)
+$fn$;
+create or replace function public.is_momentum_staff() returns boolean
+language sql stable security definer set search_path = public as $fn$ select public.momentum_can('support', 1) $fn$;
+create or replace function public.momentum_my_role() returns text
+language sql stable security definer set search_path = public as $fn$
+  select case when public.is_momentum_admin() then 'admin' when public.momentum_is_team() then 'support' end
+$fn$;
+create or replace function public.momentum_my_access() returns jsonb
+language sql stable security definer set search_path = public as $fn$
+  select case when not public.momentum_is_team() then null else jsonb_build_object(
+    'owner', public.momentum_owner(),
+    'role', (select a.role from public.momentum_admins a where lower(a.email) = lower(coalesce(auth.jwt() ->> 'email', '')) limit 1),
+    'role_name', coalesce((select r.name from public.momentum_admins a join public.momentum_roles r on r.id = a.role where lower(a.email) = lower(coalesce(auth.jwt() ->> 'email', '')) limit 1), 'Owner'),
+    'perms', (select jsonb_object_agg(a, public.momentum_level(a)) from unnest(array['support', 'users', 'health', 'points', 'news', 'settings', 'team', 'log']) a)) end
+$fn$;
+
+-- Nobody can hand out more access than they have, change their own access, or touch an owner.
+create or replace function public.momentum_guard_roles() returns trigger
+language plpgsql set search_path = public as $fn$
+declare a text;
+begin
+  if current_user <> 'authenticated' then return coalesce(new, old); end if;
+  if not public.momentum_can('team', 2) then raise exception 'You can''t change roles.'; end if;
+  if tg_op <> 'INSERT' and old.builtin then raise exception 'Built-in roles can''t be changed. Make a copy instead.'; end if;
+  if tg_op = 'DELETE' then
+    if exists (select 1 from public.momentum_admins where role = old.id) then raise exception 'People still have this role. Give them another role first.'; end if;
+    return old;
+  end if;
+  new.builtin := false; new.updated_at := now();
+  foreach a in array array['support', 'users', 'health', 'points', 'news', 'settings', 'team', 'log'] loop
+    if coalesce((new.perms ->> a)::int, 0) > public.momentum_level(a) then
+      raise exception 'You can''t give a role more access than you have (%).', a; end if;
+  end loop;
+  if coalesce((new.perms ->> 'users')::int, 0) = 2 and coalesce((new.perms ->> 'health')::int, 0) = 0 then
+    raise exception 'Editing users includes their health data, so health needs at least view.'; end if;
+  return new;
+end $fn$;
+drop trigger if exists momentum_guard_roles on public.momentum_roles;
+create trigger momentum_guard_roles before insert or update or delete on public.momentum_roles for each row execute function public.momentum_guard_roles();
+
+create or replace function public.momentum_guard_team() returns trigger
+language plpgsql set search_path = public as $fn$
+declare a text; p jsonb; me text := lower(coalesce(auth.jwt() ->> 'email', ''));
+begin
+  if current_user <> 'authenticated' then return coalesce(new, old); end if;
+  if not public.momentum_can('team', 2) then raise exception 'You can''t change the team.'; end if;
+  if tg_op <> 'INSERT' and lower(old.email) = me then raise exception 'You can''t change your own access. Ask another admin.'; end if;
+  if tg_op <> 'INSERT' and old.owner and not public.momentum_owner() then raise exception 'Only an owner can change an owner.'; end if;
+  if tg_op = 'DELETE' then return old; end if;
+  if new.owner and not public.momentum_owner() then raise exception 'Only an owner can make someone an owner.'; end if;
+  select perms into p from public.momentum_roles where id = new.role;
+  foreach a in array array['support', 'users', 'health', 'points', 'news', 'settings', 'team', 'log'] loop
+    if coalesce((p ->> a)::int, 0) > public.momentum_level(a) then
+      raise exception 'You can''t give someone more access than you have (%).', a; end if;
+  end loop;
+  return new;
+end $fn$;
+drop trigger if exists momentum_guard_team on public.momentum_admins;
+create trigger momentum_guard_team before insert or update or delete on public.momentum_admins for each row execute function public.momentum_guard_team();
+
+-- Who can see and change what, area by area (added next to the full-admin rules above)
+drop policy if exists "team views roles" on public.momentum_roles;
+create policy "team views roles" on public.momentum_roles for select using (public.momentum_can('team', 1));
+drop policy if exists "team edits roles" on public.momentum_roles;
+create policy "team edits roles" on public.momentum_roles for all using (public.momentum_can('team', 2)) with check (public.momentum_can('team', 2));
+drop policy if exists "team views team" on public.momentum_admins;
+create policy "team views team" on public.momentum_admins for select using (public.momentum_can('team', 1));
+drop policy if exists "team edits team" on public.momentum_admins;
+create policy "team edits team" on public.momentum_admins for all using (public.momentum_can('team', 2)) with check (public.momentum_can('team', 2));
+drop policy if exists "user editors read users" on public.momentum_users;
+create policy "user editors read users" on public.momentum_users for select using (public.momentum_can('users', 2));
+drop policy if exists "user editors update users" on public.momentum_users;
+create policy "user editors update users" on public.momentum_users for update using (public.momentum_can('users', 2)) with check (public.momentum_can('users', 2));
+drop policy if exists "user editors delete users" on public.momentum_users;
+create policy "user editors delete users" on public.momentum_users for delete using (public.momentum_can('users', 2));
+drop policy if exists "user viewers read notes" on public.momentum_admin_notes;
+create policy "user viewers read notes" on public.momentum_admin_notes for select using (public.momentum_can('users', 1));
+drop policy if exists "user editors write notes" on public.momentum_admin_notes;
+create policy "user editors write notes" on public.momentum_admin_notes for all using (public.momentum_can('users', 2)) with check (public.momentum_can('users', 2));
+drop policy if exists "log viewers read log" on public.momentum_admin_log;
+create policy "log viewers read log" on public.momentum_admin_log for select using (public.momentum_can('log', 1));
+drop policy if exists "staff write own log" on public.momentum_admin_log;
+create policy "staff write own log" on public.momentum_admin_log
+  for insert with check (public.momentum_is_team() and lower(admin_email) = lower(auth.jwt() ->> 'email'));
+drop policy if exists "news editors manage announcements" on public.momentum_announcements;
+create policy "news editors manage announcements" on public.momentum_announcements for all using (public.momentum_can('news', 2)) with check (public.momentum_can('news', 2));
+drop policy if exists "settings editors manage settings" on public.momentum_settings;
+create policy "settings editors manage settings" on public.momentum_settings for all using (public.momentum_can('settings', 2)) with check (public.momentum_can('settings', 2));
+drop policy if exists "settings viewers see phones" on public.momentum_push_subs;
+create policy "settings viewers see phones" on public.momentum_push_subs for select using (public.momentum_can('settings', 1));
+drop policy if exists "points viewers read points" on public.momentum_points;
+create policy "points viewers read points" on public.momentum_points for select using (public.momentum_can('points', 1));
+drop policy if exists "points editors add admin points" on public.momentum_points;
+create policy "points editors add admin points" on public.momentum_points for insert with check (public.momentum_can('points', 2) and kind = 'admin');
+drop policy if exists "points editors update points" on public.momentum_points;
+create policy "points editors update points" on public.momentum_points for update using (public.momentum_can('points', 2)) with check (public.momentum_can('points', 2));
+drop policy if exists "points viewers read rejects" on public.momentum_points_rejects;
+create policy "points viewers read rejects" on public.momentum_points_rejects for select using (public.momentum_can('points', 1));
+drop policy if exists "points viewers see proof" on storage.objects;
+create policy "points viewers see proof" on storage.objects for select to authenticated using (bucket_id = 'momentum-proof' and public.momentum_can('points', 1));
+-- tickets: view needs support view; replying and changing status needs support edit
+drop policy if exists "staff manage tickets" on public.momentum_tickets;
+drop policy if exists "support viewers read tickets" on public.momentum_tickets;
+create policy "support viewers read tickets" on public.momentum_tickets for select using (public.momentum_can('support', 1));
+drop policy if exists "support editors change tickets" on public.momentum_tickets;
+create policy "support editors change tickets" on public.momentum_tickets for update using (public.momentum_can('support', 2)) with check (public.momentum_can('support', 2));
+drop policy if exists "staff manage ticket messages" on public.momentum_ticket_msgs;
+drop policy if exists "support viewers read messages" on public.momentum_ticket_msgs;
+create policy "support viewers read messages" on public.momentum_ticket_msgs for select using (public.momentum_can('support', 1));
+drop policy if exists "support editors reply" on public.momentum_ticket_msgs;
+create policy "support editors reply" on public.momentum_ticket_msgs for insert with check (public.momentum_can('support', 2) and from_admin);
+
+-- People who can only VIEW users get contact details masked and, without health access, no medicines.
+create or replace function public.momentum__mask_email(e text) returns text language sql immutable as $fn$
+  select case when e is null or position('@' in e) = 0 then e else left(e, 1) || '****@' || split_part(e, '@', 2) end
+$fn$;
+create or replace function public.momentum_staff_users() returns setof jsonb
+language plpgsql stable security definer set search_path = public as $fn$
+declare lu int := public.momentum_level('users'); lh int := public.momentum_level('health');
+begin
+  if lu < 1 then return; end if;
+  return query
+  select (to_jsonb(u) - 'data')
+    || jsonb_build_object('email', case when lu >= 2 then u.email else public.momentum__mask_email(u.email) end, 'masked', lu < 2)
+    || case when lh >= 1 then '{}'::jsonb else jsonb_build_object('meds_count', null, 'doses_today', null) end
+    || jsonb_build_object('data', case when lh >= 1 then coalesce(u.data, '{}'::jsonb) else
+         (coalesce(u.data, '{}'::jsonb) - 'meds')
+         || jsonb_build_object('meds', '[]'::jsonb, 'healthHidden', true,
+              'log', coalesce((select jsonb_object_agg(k, v - 'doses' - 'dosePts' - 'noStock') from jsonb_each(coalesce(u.data -> 'log', '{}'::jsonb)) e(k, v)), '{}'::jsonb),
+              'history', coalesce((select jsonb_agg(h) from jsonb_array_elements(coalesce(u.data -> 'history', '[]'::jsonb)) h
+                 where not exists (select 1 from jsonb_array_elements(coalesce(u.data -> 'meds', '[]'::jsonb)) m where h ->> 'label' like (m ->> 'name') || '%')), '[]'::jsonb))
+       end
+       || case when lu >= 2 or u.data -> 'caregiver' is null then '{}'::jsonb
+          else jsonb_build_object('caregiver', (u.data -> 'caregiver') || jsonb_build_object('phone', case when coalesce(u.data -> 'caregiver' ->> 'phone', '') = '' then '' else '••••' || right(u.data -> 'caregiver' ->> 'phone', 4) end)) end)
+  from public.momentum_users u order by u.last_seen desc nulls last;
+end $fn$;
+-- Reveal one person's contact details (logged)
+create or replace function public.momentum_reveal(p_user uuid) returns jsonb
+language plpgsql security definer set search_path = public as $fn$
+declare u public.momentum_users;
+begin
+  if not public.momentum_can('users', 1) then raise exception 'No access.'; end if;
+  select * into u from public.momentum_users where id = p_user;
+  if not found then return null; end if;
+  insert into public.momentum_admin_log (admin_email, user_id, user_email, action, detail)
+    values (coalesce(auth.jwt() ->> 'email', '?'), u.id, u.email, 'reveal', jsonb_build_object('what', 'contact details'));
+  return jsonb_build_object('email', u.email, 'phone', u.data -> 'caregiver' ->> 'phone');
+end $fn$;
+
+-- Two-person rule: big point changes, deleting someone's data and payouts need a second person.
+alter table public.momentum_points add column if not exists paid_at timestamptz;
+alter table public.momentum_points add column if not exists paid_by text;
+create table if not exists public.momentum_approvals (
+  id bigint generated always as identity primary key,
+  kind text not null check (kind in ('points', 'delete', 'payout')),
+  user_id uuid, user_email text,
+  payload jsonb not null default '{}'::jsonb,
+  status text not null default 'pending',
+  requested_by text not null, requested_at timestamptz not null default now(),
+  decided_by text, decided_at timestamptz, note text
+);
+alter table public.momentum_approvals enable row level security;
+drop policy if exists "team reads approvals" on public.momentum_approvals;
+create policy "team reads approvals" on public.momentum_approvals for select using (public.momentum_is_team());
+
+create or replace function public.momentum_guard_points() returns trigger
+language plpgsql set search_path = public as $fn$
+begin
+  if current_user <> 'authenticated' or public.momentum_owner() then return new; end if;
+  if tg_op = 'INSERT' and new.kind = 'admin' and abs(new.pts) > 1000 then raise exception 'Changes over 1,000 points need a second person to approve.'; end if;
+  if tg_op = 'UPDATE' and new.paid_at is distinct from old.paid_at then raise exception 'Payouts need a second person to approve.'; end if;
+  return new;
+end $fn$;
+drop trigger if exists momentum_guard_points on public.momentum_points;
+create trigger momentum_guard_points before insert or update on public.momentum_points for each row execute function public.momentum_guard_points();
+create or replace function public.momentum_guard_user_delete() returns trigger
+language plpgsql set search_path = public as $fn$
+begin
+  if current_user <> 'authenticated' or old.id = auth.uid() or public.momentum_owner() then return old; end if;
+  raise exception 'Deleting someone''s data needs a second person to approve.';
+end $fn$;
+drop trigger if exists momentum_guard_user_delete on public.momentum_users;
+create trigger momentum_guard_user_delete before delete on public.momentum_users for each row execute function public.momentum_guard_user_delete();
+
+create or replace function public.momentum_request_approval(p_kind text, p_user uuid, p_user_email text, p_payload jsonb) returns bigint
+language plpgsql security definer set search_path = public as $fn$
+declare id bigint; me text := coalesce(auth.jwt() ->> 'email', '');
+begin
+  if not public.momentum_can(case p_kind when 'delete' then 'users' else 'points' end, 2) then raise exception 'You can''t ask for this.'; end if;
+  insert into public.momentum_approvals (kind, user_id, user_email, payload, requested_by) values (p_kind, p_user, p_user_email, coalesce(p_payload, '{}'::jsonb), me) returning momentum_approvals.id into id;
+  insert into public.momentum_admin_log (admin_email, user_id, user_email, action, detail) values (me, p_user, p_user_email, 'approval.requested', jsonb_build_object('id', id, 'kind', p_kind) || coalesce(p_payload, '{}'::jsonb));
+  return id;
+end $fn$;
+create or replace function public.momentum_decide(p_id bigint, p_ok boolean, p_note text default null) returns text
+language plpgsql security definer set search_path = public as $fn$
+declare a public.momentum_approvals; me text := coalesce(auth.jwt() ->> 'email', '');
+begin
+  select * into a from public.momentum_approvals where id = p_id for update;
+  if not found or a.status <> 'pending' then return 'This request was already handled.'; end if;
+  if lower(a.requested_by) = lower(me) then return 'Someone else has to approve your own request.'; end if;
+  if not public.momentum_can(case a.kind when 'delete' then 'users' else 'points' end, 2) then return 'You can''t approve this.'; end if;
+  if p_ok then
+    if a.kind = 'points' then
+      insert into public.momentum_points (user_id, day, kind, ref, label, pts, meta)
+        values (a.user_id, (now() at time zone 'Asia/Kolkata')::date, 'admin', 'admin:approval:' || a.id, coalesce(a.payload ->> 'reason', 'Adjusted by MOMENTUM support'), (a.payload ->> 'pts')::int, jsonb_build_object('by', a.requested_by, 'approved_by', me));
+    elsif a.kind = 'delete' then
+      delete from public.momentum_points where user_id = a.user_id and kind <> 'redeem';
+      delete from public.momentum_admin_notes where user_id = a.user_id;
+      delete from public.momentum_push_subs where user_id = a.user_id;
+      delete from public.momentum_users where id = a.user_id;
+    elsif a.kind = 'payout' then
+      update public.momentum_points set paid_at = now(), paid_by = a.requested_by
+        where kind = 'redeem' and paid_at is null and id in (select (jsonb_array_elements_text(a.payload -> 'ids'))::bigint);
+    end if;
+  end if;
+  update public.momentum_approvals set status = case when p_ok then 'approved' else 'rejected' end, decided_by = me, decided_at = now(), note = p_note where id = a.id;
+  insert into public.momentum_admin_log (admin_email, user_id, user_email, action, detail)
+    values (me, a.user_id, a.user_email, case when p_ok then 'approval.approved' else 'approval.rejected' end, jsonb_build_object('id', a.id, 'kind', a.kind, 'requested_by', a.requested_by) || a.payload);
+  return 'ok';
+end $fn$;
+
+grant select, insert, update, delete on public.momentum_roles to authenticated;
+grant select on public.momentum_approvals to authenticated;
+grant execute on function public.momentum_my_access(), public.momentum_level(text), public.momentum_can(text, int), public.momentum_staff_users(),
+  public.momentum_reveal(uuid), public.momentum_request_approval(text, uuid, text, jsonb), public.momentum_decide(bigint, boolean, text) to authenticated;
 
 -- Let signed-in users and the app reach these tables (row level security above still decides who sees what)
 grant select, insert on public.momentum_admin_log to authenticated;
