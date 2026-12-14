@@ -1,0 +1,539 @@
+/* MOMENTUM admin console.
+   Reads every user's row in momentum_users (summary columns + the full app data in `data`).
+   Edits write the whole `data` back with admin_rev + 1; the user's app adopts it the next time it opens
+   or comes to the foreground. Every edit is written to momentum_admin_log (see Setup for the SQL). */
+(function () {
+  'use strict';
+  const SB_URL = 'https://jjekohxdlpojvkmxbzcn.supabase.co', SB_KEY = 'sb_publishable_t8LA6oC_XRIGLFz8Wcvq_g_MIrzYfKA';
+  const sb = window.supabase.createClient(SB_URL, SB_KEY, { auth: { persistSession: true, storageKey: 'momentum.admin.auth' } });
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const pad = n => String(n).padStart(2, '0');
+  const dayKey = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+  const today = () => dayKey(new Date());
+  const daysAgo = n => { const d = new Date(); d.setDate(d.getDate() - n); return dayKey(d); };
+  const fmtDate = s => s ? new Date(s).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '—';
+  const fmtTime = s => s ? new Date(s).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—';
+  const inr = pts => '₹' + (Math.round((pts || 0) / 10 * 100) / 100).toLocaleString('en-IN');
+  const ago = s => {
+    if (!s) return '—';
+    const m = Math.round((Date.now() - new Date(s)) / 60000);
+    if (m < 1) return 'just now'; if (m < 60) return m + 'm ago';
+    const h = Math.round(m / 60); if (h < 24) return h + 'h ago';
+    const d = Math.round(h / 24); return d < 30 ? d + 'd ago' : fmtDate(s);
+  };
+  const SIZE = { s: 'Small', m: 'Medium', l: 'Big' };
+
+  let me = null, users = [], audit = [], timer = null, sortK = 'last_seen', sortDir = -1, filterPlan = 'all', query = '';
+  let route = ['overview'], uTab = 'overview';
+  const D = u => u.data || {};
+  const nameOf = u => u.name || (D(u).avatar || {}).name || (u.email || '').split('@')[0] || '—';
+
+  /* ---------------- auth ---------------- */
+  async function boot() {
+    const { data } = await sb.auth.getSession();
+    if (data.session) await enter(data.session.user); else showLogin();
+  }
+  function showLogin(msg) {
+    $('app').hidden = true; $('login').hidden = false;
+    if (msg) { $('l-err').textContent = msg; $('l-err').hidden = false; }
+  }
+  async function enter(user) {
+    const { data: ok, error } = await sb.rpc('is_momentum_admin');
+    if (error || !ok) { await sb.auth.signOut(); showLogin('This account does not have admin access.'); return; }
+    me = user;
+    $('login').hidden = true; $('app').hidden = false;
+    $('who').textContent = user.email;
+    log('session started as ' + user.email, 'dim');
+    await load();
+    clearInterval(timer); timer = setInterval(() => load(true), 30000);
+    go();
+  }
+  let setup = false;
+  $('l-switch').addEventListener('click', e => {
+    e.preventDefault(); setup = !setup; $('l-err').hidden = true;
+    $('l-btn').textContent = setup ? 'Create admin login' : 'Log in';
+    $('l-pass').setAttribute('autocomplete', setup ? 'new-password' : 'current-password');
+    $('l-switch-wrap').textContent = setup ? 'Your email must be on the admin list in Supabase.' : '';
+  });
+  $('login-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const email = $('l-email').value.trim(), password = $('l-pass').value;
+    if (setup && password.length < 8) { showLogin('Use at least 8 characters for your admin password.'); return; }
+    const btn = $('l-btn'), label = btn.textContent; $('l-err').hidden = true; btn.disabled = true; btn.textContent = 'Please wait…';
+    const { data, error } = setup ? await sb.auth.signUp({ email, password }) : await sb.auth.signInWithPassword({ email, password });
+    btn.disabled = false; btn.textContent = label;
+    if (error) { showLogin(/already registered/i.test(error.message) ? 'This email already has a login. Use Log in instead.' : /invalid/i.test(error.message) ? 'That email and password do not match.' : error.message); return; }
+    if (!data.session) { showLogin('Check your inbox to confirm the email, then log in.'); return; }
+    await enter(data.user);
+  });
+  $('logout').addEventListener('click', async () => { clearInterval(timer); await sb.auth.signOut(); location.hash = ''; location.reload(); });
+  $('refresh').addEventListener('click', () => load());
+
+  /* ---------------- data ---------------- */
+  let hasRev = true;
+  async function load(quiet) {
+    let res = await sb.from('momentum_users').select('*').order('last_seen', { ascending: false });
+    if (res.error) { log('load failed: ' + res.error.message, 'err'); return; }
+    users = res.data || [];
+    hasRev = users.length === 0 || 'admin_rev' in users[0];
+    const a = await sb.from('momentum_admin_log').select('*').order('at', { ascending: false }).limit(500);
+    audit = a.error ? null : (a.data || []);
+    $('n-users').textContent = users.length;
+    if (!quiet) log(`loaded ${users.length} users${audit ? ', ' + audit.length + ' admin log entries' : ''}`, 'dim');
+    if (!(quiet && document.querySelector('.modal-bg, .main textarea:focus, .main input:focus'))) render();
+  }
+  const findUser = id => users.find(u => u.id === id);
+  function matchUsers(q) {
+    q = String(q || '').toLowerCase().trim();
+    if (!q) return [];
+    const exact = users.filter(u => (u.email || '').toLowerCase() === q || u.id === q);
+    if (exact.length) return exact;
+    return users.filter(u => (u.email || '').toLowerCase().includes(q) || nameOf(u).toLowerCase().includes(q));
+  }
+
+  /** Apply a change to a user's app data and save it, with an admin log entry. */
+  async function saveUser(u, mutate, action, detail) {
+    if (!hasRev) { toast('Run the setup SQL first (Setup page) to enable editing.', true); location.hash = '#/setup'; return false; }
+    const data = JSON.parse(JSON.stringify(D(u)));
+    mutate(data);
+    const rev = (u.admin_rev | 0) + 1;
+    data.adminRev = rev;
+    const dk = today(), dl = (data.log || {})[dk] || {};
+    const patch = {
+      data, admin_rev: rev, plan: (data.plan || {}).id || 'basic', points: data.points | 0, lifetime: data.lifetime | 0,
+      name: (data.avatar || {}).name || u.name || '', tasks_count: (data.tasks || []).length, meds_count: (data.meds || []).length,
+      done_today: Object.values(dl.tasks || {}).filter(v => v === 'done').length, doses_today: Object.values(dl.doses || {}).filter(v => v === 'taken').length,
+      avatar: data.avatar || {}, updated_at: new Date().toISOString()
+    };
+    const { error } = await sb.from('momentum_users').update(patch).eq('id', u.id);
+    if (error) { log(`${action} failed for ${u.email}: ${error.message}`, 'err'); toast('Could not save: ' + error.message, true); return false; }
+    Object.assign(u, patch);
+    const entry = { admin_email: me.email, user_id: u.id, user_email: u.email, action, detail: detail || {} };
+    const al = await sb.from('momentum_admin_log').insert(entry);
+    if (al.error) log('admin log not written: ' + al.error.message, 'err'); else if (audit) audit.unshift(Object.assign({ at: new Date().toISOString() }, entry));
+    log(`${action} · ${u.email} · ${JSON.stringify(detail || {})}`, 'ok');
+    toast('Saved. The user\'s app updates next time it opens.');
+    render();
+    return true;
+  }
+
+  /* ---------------- terminal ---------------- */
+  function log(text, kind) {
+    const out = $('term-out'), line = document.createElement('div');
+    line.className = 'l-' + (kind || 'ok');
+    line.textContent = (kind === 'cmd' ? '> ' : '') + text;
+    out.appendChild(line); out.scrollTop = out.scrollHeight;
+  }
+  $('term-toggle').addEventListener('click', () => $('term').classList.toggle('closed'));
+  const HELP = [
+    'help                         show this list',
+    'users [text]                 list users (optionally matching text)',
+    'open <email|name>            open a user',
+    'points <email> <+n|-n> [why] add or remove points',
+    'plan <email> basic|plus      change a user\'s plan',
+    'activity | rewards | audit   open those pages',
+    'stats                        totals in the terminal',
+    'refresh                      reload data',
+    'clear                        clear the terminal'
+  ];
+  const hist = []; let hi = 0;
+  $('cmd').addEventListener('keydown', e => {
+    if (e.key === 'ArrowUp' && hist.length) { hi = Math.max(0, hi - 1); e.target.value = hist[hi]; e.preventDefault(); }
+    if (e.key === 'ArrowDown' && hist.length) { hi = Math.min(hist.length, hi + 1); e.target.value = hist[hi] || ''; e.preventDefault(); }
+  });
+  document.addEventListener('keydown', e => { if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); $('cmd').focus(); } });
+  $('cmd-form').addEventListener('submit', e => { e.preventDefault(); const v = $('cmd').value.trim(); if (!v) return; hist.push(v); hi = hist.length; $('cmd').value = ''; run(v); });
+
+  function one(q) {
+    const m = matchUsers(q);
+    if (!m.length) { log('no user matches "' + q + '"', 'err'); return null; }
+    if (m.length > 1) { log(m.length + ' users match "' + q + '": ' + m.slice(0, 8).map(u => u.email).join(', '), 'err'); return null; }
+    return m[0];
+  }
+  async function run(line) {
+    log(line, 'cmd');
+    $('term').classList.remove('closed');
+    const [cmd, ...args] = line.split(/\s+/);
+    switch ((cmd || '').toLowerCase()) {
+      case 'help': case '?': HELP.forEach(h => log(h, 'dim')); break;
+      case 'clear': $('term-out').innerHTML = ''; break;
+      case 'refresh': await load(); break;
+      case 'users': {
+        const list = args.length ? matchUsers(args.join(' ')) : users;
+        list.slice(0, 30).forEach(u => log(`${(u.email || '').padEnd(32)} ${nameOf(u).padEnd(16)} ${(u.plan || 'basic').padEnd(6)} ${String(u.points | 0).padStart(7)} pts  seen ${ago(u.last_seen)}`));
+        log(list.length + ' user(s)', 'dim');
+        query = args.join(' '); location.hash = '#/users'; break;
+      }
+      case 'open': { const u = one(args.join(' ')); if (u) { location.hash = '#/user/' + u.id; log('opened ' + u.email, 'dim'); } break; }
+      case 'points': {
+        const n = parseInt(args[1], 10), u = args[0] && one(args[0]);
+        if (!u) break;
+        if (!Number.isFinite(n) || n === 0 || Math.abs(n) > 100000) { log('usage: points <email> <+n|-n> [reason]', 'err'); break; }
+        await adjustPoints(u, n, args.slice(2).join(' ') || 'Adjusted by MOMENTUM support'); break;
+      }
+      case 'plan': {
+        const u = args[0] && one(args[0]), p = (args[1] || '').toLowerCase();
+        if (!u) break;
+        if (!['basic', 'plus'].includes(p)) { log('usage: plan <email> basic|plus', 'err'); break; }
+        await setPlan(u, p); break;
+      }
+      case 'activity': case 'rewards': case 'audit': case 'setup': case 'overview': location.hash = '#/' + cmd.toLowerCase(); break;
+      case 'stats': { const t = totals(); Object.entries(t).forEach(([k, v]) => log(k.padEnd(22) + v)); break; }
+      default: log('unknown command: ' + cmd + '  (type help)', 'err');
+    }
+  }
+
+  /* ---------------- actions ---------------- */
+  function adjustPoints(u, n, reason) {
+    return saveUser(u, d => {
+      d.points = Math.max(0, (d.points | 0) + n);
+      d.history = d.history || [];
+      d.history.unshift({ day: today(), at: Date.now(), label: reason, pts: n, kind: 'admin' });
+      d.history = d.history.slice(0, 200);
+    }, 'points', { change: n, reason });
+  }
+  function setPlan(u, p) {
+    return saveUser(u, d => { d.plan = Object.assign({}, d.plan || {}, { id: p, since: today() }); }, 'plan', { from: (D(u).plan || {}).id || 'basic', to: p });
+  }
+
+  /* ---------------- modal + toast ---------------- */
+  function modal(title, bodyHtml, onOk, okLabel) {
+    const bg = document.createElement('div'); bg.className = 'modal-bg';
+    bg.innerHTML = `<form class="modal" novalidate><h3></h3>${bodyHtml}<p class="err" hidden></p><div class="row"><button class="btn" type="button" data-x>Cancel</button><button class="btn btn-primary" type="submit">${esc(okLabel || 'Save')}</button></div></form>`;
+    bg.querySelector('h3').textContent = title;
+    const close = () => bg.remove();
+    bg.addEventListener('click', e => { if (e.target === bg || e.target.hasAttribute('data-x')) close(); });
+    bg.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+    bg.querySelector('form').addEventListener('submit', async e => {
+      e.preventDefault();
+      const f = e.target, err = f.querySelector('.err');
+      const v = name => (f.elements[name] ? f.elements[name].value : '');
+      try { const msg = await onOk(v, f); if (typeof msg === 'string') { err.textContent = msg; err.hidden = false; return; } close(); }
+      catch (x) { err.textContent = x.message; err.hidden = false; }
+    });
+    document.body.appendChild(bg);
+    const first = bg.querySelector('input, select, textarea'); if (first) first.focus();
+  }
+  let toastT = null;
+  function toast(text, bad) {
+    let t = document.querySelector('.toast'); if (!t) { t = document.createElement('div'); t.className = 'toast'; t.setAttribute('role', 'status'); document.body.appendChild(t); }
+    t.textContent = text; t.classList.toggle('bad', !!bad); clearTimeout(toastT); toastT = setTimeout(() => t.remove(), 3500);
+  }
+
+  /* ---------------- routing ---------------- */
+  function go() {
+    route = (location.hash.replace(/^#\/?/, '') || 'overview').split('/');
+    document.querySelectorAll('.nav').forEach(a => a.setAttribute('aria-current', a.getAttribute('href') === '#/' + route[0] || (route[0] === 'user' && a.getAttribute('href') === '#/users') ? 'page' : 'false'));
+    render();
+    $('main').scrollTop = 0;
+  }
+  window.addEventListener('hashchange', go);
+  function render() {
+    if (!me) return;
+    const v = { overview, users: usersPage, user: userPage, activity, rewards, medicines, audit: auditPage, setup: setupPage }[route[0]] || overview;
+    v();
+  }
+
+  /* ---------------- pages ---------------- */
+  function totals() {
+    const day = today(), mk = day.slice(0, 7);
+    let claims = 0, doses = 0, done = 0;
+    users.forEach(u => {
+      (D(u).redemptions || []).forEach(r => { if ((r.month || '') === mk) claims += r.value || 0; });
+      const dl = (D(u).log || {})[day] || {};
+      doses += Object.values(dl.doses || {}).filter(x => x === 'taken').length;
+      done += Object.values(dl.tasks || {}).filter(x => x === 'done').length;
+    });
+    return {
+      'Users': users.length,
+      'Active today': users.filter(u => u.last_seen && new Date(u.last_seen).toDateString() === new Date().toDateString()).length,
+      'Plus members': users.filter(u => u.plan === 'plus').length,
+      'Points outstanding': users.reduce((a, u) => a + (u.points | 0), 0),
+      'Claimed this month': '₹' + claims.toLocaleString('en-IN'),
+      'Tasks done today': done,
+      'Doses taken today': doses
+    };
+  }
+  function overview() {
+    const t = totals();
+    const days = Array.from({ length: 14 }, (_, i) => daysAgo(13 - i));
+    const joins = days.map(k => users.filter(u => u.created_at && dayKey(new Date(u.created_at)) === k).length);
+    const active = days.map(k => users.filter(u => (D(u).log || {})[k] && Object.values(D(u).log[k].tasks || {}).concat(Object.values(D(u).log[k].doses || {})).some(x => x === 'done' || x === 'taken')).length);
+    const max = Math.max(1, ...joins, ...active), W = 700, H = 140, bw = W / 14;
+    const bars = days.map((k, i) => {
+      const ha = active[i] / max * (H - 20), hj = joins[i] / max * (H - 20);
+      return `<rect x="${i * bw + 6}" y="${H - ha}" width="${bw / 2 - 6}" height="${ha}" rx="3" fill="#5C7D2A"><title>${k}: ${active[i]} active</title></rect><rect x="${i * bw + bw / 2}" y="${H - hj}" width="${bw / 2 - 6}" height="${hj}" rx="3" fill="#B6EE55"><title>${k}: ${joins[i]} new</title></rect>`;
+    }).join('');
+    const recent = feed().slice(0, 12);
+    $('main').innerHTML = `<div class="crumbs">~/overview</div><h1>Overview</h1><p class="muted">Live data from the MOMENTUM app. Refreshes every 30 seconds.</p>
+      <div class="stats">${Object.entries(t).map(([k, v]) => `<div class="stat"><b>${esc(typeof v === 'number' ? v.toLocaleString('en-IN') : v)}</b><span>${esc(k)}</span></div>`).join('')}</div>
+      <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(320px,1fr))">
+        <section class="card"><div class="card-head"><h2>Last 14 days</h2><span class="small"><span class="pill" style="color:#B6EE55">■ new users</span> <span class="pill" style="color:#7FA640">■ active users</span></span></div>
+          <svg class="chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="New and active users per day for the last 14 days">${bars}</svg></section>
+        <section class="card"><div class="card-head"><h2>Latest activity</h2><a href="#/activity" class="small">All activity →</a></div>${feedTable(recent, true)}</section>
+      </div>`;
+  }
+
+  function usersPage() {
+    const q = query.toLowerCase();
+    let list = users.filter(u => (filterPlan === 'all' || (u.plan || 'basic') === filterPlan) && (!q || (u.email || '').toLowerCase().includes(q) || nameOf(u).toLowerCase().includes(q)));
+    list = list.slice().sort((a, b) => { const x = a[sortK], y = b[sortK]; return (x > y ? 1 : x < y ? -1 : 0) * sortDir; });
+    const col = (k, l) => `<th data-sort="${k}" aria-sort="${sortK === k ? (sortDir > 0 ? 'ascending' : 'descending') : 'none'}">${l}${sortK === k ? (sortDir > 0 ? ' ↑' : ' ↓') : ''}</th>`;
+    $('main').innerHTML = `<div class="crumbs">~/users</div><h1>Users</h1>
+      <section class="card" style="margin-top:12px"><div class="card-head"><h2>${list.length} of ${users.length}</h2>
+        <div class="toolbar"><input type="search" id="uq" placeholder="Search name or email" value="${esc(query)}" aria-label="Search users">
+        <select id="uplan" aria-label="Plan"><option value="all">All plans</option><option value="basic">Basic</option><option value="plus">Plus</option></select>
+        <button class="btn" id="csv" type="button">Export CSV</button></div></div>
+        <div class="table-wrap"><table><thead><tr>${col('name', 'Name')}${col('email', 'Email')}${col('plan', 'Plan')}${col('points', 'Points')}${col('lifetime', 'Lifetime')}${col('tasks_count', 'Tasks')}${col('meds_count', 'Meds')}${col('done_today', 'Done today')}${col('last_seen', 'Last seen')}${col('created_at', 'Joined')}</tr></thead>
+        <tbody>${list.map(u => `<tr class="click" data-id="${esc(u.id)}" tabindex="0"><td><b>${esc(nameOf(u))}</b></td><td class="mono small">${esc(u.email)}</td><td><span class="pill ${u.plan === 'plus' ? 'plus' : ''}">${esc(u.plan || 'basic')}</span></td><td class="num">${(u.points | 0).toLocaleString('en-IN')}</td><td class="num dim">${(u.lifetime | 0).toLocaleString('en-IN')}</td><td class="num">${u.tasks_count | 0}</td><td class="num">${u.meds_count | 0}</td><td class="num">${u.done_today | 0} · ${u.doses_today | 0}💊</td><td class="small">${ago(u.last_seen)}</td><td class="small dim">${fmtDate(u.created_at)}</td></tr>`).join('') || `<tr><td colspan="10" class="empty">No users${q ? ' match "' + esc(query) + '"' : ' yet'}.</td></tr>`}</tbody></table></div></section>`;
+    $('uplan').value = filterPlan;
+    $('uq').addEventListener('input', e => { query = e.target.value; const pos = e.target.selectionStart; usersPage(); const i = $('uq'); i.focus(); i.setSelectionRange(pos, pos); });
+    $('uplan').addEventListener('change', e => { filterPlan = e.target.value; usersPage(); });
+    document.querySelectorAll('th[data-sort]').forEach(th => th.addEventListener('click', () => { const k = th.dataset.sort; if (sortK === k) sortDir *= -1; else { sortK = k; sortDir = -1; } usersPage(); }));
+    document.querySelectorAll('tr.click').forEach(tr => { const open = () => { location.hash = '#/user/' + tr.dataset.id; }; tr.addEventListener('click', open); tr.addEventListener('keydown', e => { if (e.key === 'Enter') open(); }); });
+    $('csv').addEventListener('click', () => {
+      const cols = ['id', 'email', 'name', 'plan', 'points', 'lifetime', 'tasks_count', 'meds_count', 'done_today', 'doses_today', 'created_at', 'last_seen'];
+      const q2 = v => { const s = String(v == null ? '' : v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+      const csv = [cols.join(',')].concat(list.map(u => cols.map(c => q2(c === 'name' ? nameOf(u) : u[c])).join(','))).join('\n');
+      const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = 'momentum-users-' + today() + '.csv'; a.click();
+      log('exported ' + list.length + ' users to CSV', 'dim');
+    });
+  }
+
+  /* ---- one user ---- */
+  const U_TABS = [['overview', 'Overview'], ['points', 'Points history'], ['tasks', 'Tasks'], ['meds', 'Medicines'], ['log', 'Daily log'], ['rewards', 'Rewards'], ['wardrobe', 'Wardrobe'], ['settings', 'Settings & caregiver'], ['admin', 'Admin changes'], ['raw', 'Raw data']];
+  function userPage() {
+    const u = findUser(route[1]);
+    if (!u) { $('main').innerHTML = `<div class="crumbs"><a href="#/users">~/users</a>/?</div><p class="empty">User not found. They may have deleted their account.</p>`; return; }
+    if (route[2]) uTab = route[2];
+    const d = D(u), plan = (d.plan || {}).id || u.plan || 'basic';
+    $('main').innerHTML = `<div class="crumbs"><a href="#/users">~/users</a>/${esc(u.email)}</div>
+      <div class="u-head"><div class="ini">${esc(nameOf(u).charAt(0).toUpperCase())}</div>
+        <div><h1>${esc(nameOf(u))} <span class="pill ${plan === 'plus' ? 'plus' : ''}">${esc(plan)}</span></h1><div class="mono small muted">${esc(u.email)} · id ${esc(u.id.slice(0, 8))}… · joined ${fmtDate(u.created_at)} · seen ${ago(u.last_seen)}</div></div>
+        <div class="acts"><button class="btn" data-act="points" type="button">± Points</button><button class="btn" data-act="plan" type="button">Change plan</button><button class="btn" data-act="profile" type="button">Edit profile</button><button class="btn btn-danger" data-act="delete" type="button">Delete data</button></div></div>
+      <div class="kv"><div><span>Points</span><b>${(d.points | 0).toLocaleString('en-IN')}</b><span>${inr(d.points)}</span></div><div><span>Lifetime</span><b>${(d.lifetime | 0).toLocaleString('en-IN')}</b></div><div><span>Tasks</span><b>${(d.tasks || []).length}</b></div><div><span>Medicines</span><b>${(d.meds || []).length}</b></div><div><span>Adherence 7d</span><b>${adherence(d, 7)}</b></div><div><span>Active days 30d</span><b>${activeDays(d, 30)}</b></div></div>
+      <div class="tabs" role="tablist">${U_TABS.map(([k, l]) => `<button class="tab" role="tab" type="button" data-tab="${k}" aria-selected="${uTab === k}">${l}</button>`).join('')}</div>
+      <div id="u-body"></div>`;
+    document.querySelectorAll('.tab').forEach(b => b.addEventListener('click', () => { uTab = b.dataset.tab; history.replaceState(null, '', '#/user/' + u.id + '/' + uTab); userPage(); }));
+    document.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => userAction(u, b.dataset.act)));
+    ({ overview: uOverview, points: uPoints, tasks: uTasks, meds: uMeds, log: uLog, rewards: uRewards, wardrobe: uWardrobe, settings: uSettings, admin: uAdmin, raw: uRaw }[uTab] || uOverview)(u, $('u-body'));
+  }
+  function adherence(d, n) {
+    let t = 0, ok = 0;
+    for (let i = 0; i < n; i++) { const dl = (d.log || {})[daysAgo(i)]; if (!dl) continue; Object.values(dl.doses || {}).forEach(v => { t++; if (v === 'taken') ok++; }); }
+    return t ? Math.round(ok / t * 100) + '%' : '—';
+  }
+  function activeDays(d, n) { let c = 0; for (let i = 0; i < n; i++) { const dl = (d.log || {})[daysAgo(i)]; if (dl && (Object.values(dl.tasks || {}).includes('done') || Object.values(dl.doses || {}).includes('taken'))) c++; } return c; }
+
+  function userAction(u, act) {
+    const d = D(u);
+    if (act === 'points') return modal('Add or remove points', `<label>Change (use - to remove)<input name="n" type="number" step="1" placeholder="e.g. 100 or -50" required></label><label>Reason (the user sees this in their history)<input name="why" maxlength="80" value="Bonus from MOMENTUM support"></label><p class="muted small">Current balance: ${(d.points | 0).toLocaleString('en-IN')} points. 10 points = ₹1.</p>`,
+      async v => { const n = parseInt(v('n'), 10); if (!Number.isFinite(n) || n === 0) return 'Enter a number other than 0.'; if (Math.abs(n) > 100000) return 'That is too large.'; await adjustPoints(u, n, v('why').trim() || 'Adjusted by MOMENTUM support'); });
+    if (act === 'plan') return modal('Change plan', `<label>Plan<select name="p"><option value="basic">Basic · ₹299</option><option value="plus">Plus · ₹399</option></select></label><p class="muted small">This only changes the plan in the app. It doesn't charge or refund anyone.</p>`,
+      async v => { await setPlan(u, v('p')); });
+    if (act === 'profile') return modal('Edit profile', `<label>Name<input name="name" maxlength="24" value="${esc((d.avatar || {}).name || u.name || '')}"></label><label>Caregiver name<input name="cg" maxlength="40" value="${esc((d.caregiver || {}).name || '')}"></label><label>Caregiver phone<input name="cgp" maxlength="20" value="${esc((d.caregiver || {}).phone || '')}"></label>`,
+      async v => { await saveUser(u, x => { x.avatar = Object.assign({}, x.avatar, { name: v('name').trim() }); x.caregiver = Object.assign({}, x.caregiver, { name: v('cg').trim(), phone: v('cgp').trim() }); }, 'profile', { name: v('name').trim() }); });
+    if (act === 'delete') return modal('Delete this user\'s data?', `<p class="muted">This deletes <b>${esc(u.email)}</b>'s tasks, medicines, points and history from the server. Their login stays; the app starts fresh for them. Type <b class="mono">delete</b> to confirm.</p><label>Confirm<input name="c" autocomplete="off"></label>`,
+      async v => {
+        if (v('c') !== 'delete') return 'Type delete to confirm.';
+        const { error } = await sb.from('momentum_users').delete().eq('id', u.id);
+        if (error) return error.message;
+        await sb.from('momentum_admin_log').insert({ admin_email: me.email, user_id: u.id, user_email: u.email, action: 'delete', detail: {} });
+        log('deleted data for ' + u.email, 'ok'); users = users.filter(x => x !== u); location.hash = '#/users';
+      }, 'Delete');
+  }
+
+  function uOverview(u, el) {
+    const d = D(u), days = Array.from({ length: 28 }, (_, i) => daysAgo(27 - i));
+    const heat = days.map(k => {
+      const dl = (d.log || {})[k] || {}, t = Object.values(dl.tasks || {}).filter(x => x === 'done').length, m = Object.values(dl.doses || {}).filter(x => x === 'taken').length;
+      const n = t + m, a = Math.min(1, n / 8);
+      return `<div title="${k}: ${t} tasks, ${m} doses" style="background:rgba(182,238,85,${n ? 0.15 + a * 0.7 : 0.04});color:${a > 0.5 ? '#13220A' : ''}">${k.slice(8)}</div>`;
+    }).join('');
+    el.innerHTML = `<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(300px,1fr))">
+      <section class="card"><div class="card-head"><h2>Last 28 days</h2><span class="dim small">tasks + doses per day</span></div><div class="heat">${heat}</div></section>
+      <section class="card"><div class="card-head"><h2>Recent points</h2></div>${histTable((d.history || []).slice(0, 8))}</section>
+      <section class="card"><div class="card-head"><h2>Today</h2></div>${todayList(d)}</section>
+      <section class="card"><div class="card-head"><h2>Account</h2></div><table><tbody>
+        <tr><td class="dim">Plan since</td><td>${esc((d.plan || {}).since || '—')}</td></tr><tr><td class="dim">Renews</td><td>${esc((d.plan || {}).renews || '—')}</td></tr>
+        <tr><td class="dim">Language</td><td>${esc((d.settings || {}).language || 'en')}</td></tr><tr><td class="dim">Example data</td><td>${d.sample ? '<span class="pill warn">still on</span>' : 'cleared'}</td></tr>
+        <tr><td class="dim">Set-up done</td><td>${d.onboarded ? 'yes' : 'no'}</td></tr><tr><td class="dim">Last sync</td><td>${fmtTime(u.updated_at)}</td></tr><tr><td class="dim">Admin edits</td><td class="num">${u.admin_rev | 0}</td></tr></tbody></table></section></div>`;
+  }
+  function todayList(d) {
+    const dl = (d.log || {})[today()] || {};
+    const tasks = (d.tasks || []).map(t => `<tr><td>${esc(t.title)}</td><td>${statusPill((dl.tasks || {})[t.id])}</td></tr>`).join('');
+    const doses = (d.meds || []).flatMap(m => (m.times || []).map(tm => `<tr><td>💊 ${esc(m.name)} <span class="dim">${esc(tm)}</span></td><td>${statusPill((dl.doses || {})[m.id + '@' + tm])}</td></tr>`)).join('');
+    return tasks || doses ? `<div class="table-wrap"><table><tbody>${doses}${tasks}</tbody></table></div>` : '<p class="empty">Nothing planned.</p>';
+  }
+  function statusPill(v) {
+    if (!v) return '<span class="pill">pending</span>';
+    if (v === 'done' || v === 'taken') return `<span class="pill ok">${esc(v)}</span>`;
+    if (/skip|missed/.test(v)) return `<span class="pill bad">${esc(v.replace('skipped:', 'skipped · '))}</span>`;
+    return `<span class="pill warn">${esc(v)}</span>`;
+  }
+  function histTable(list) {
+    if (!list.length) return '<p class="empty">No points activity.</p>';
+    return `<div class="table-wrap"><table><thead><tr><th>When</th><th>What</th><th>Type</th><th>Points</th></tr></thead><tbody>${list.map(h => `<tr><td class="small">${fmtTime(h.at)}</td><td class="wrap">${esc(h.label)}</td><td><span class="pill ${h.kind === 'admin' ? 'warn' : ''}">${esc(h.kind || '')}</span></td><td class="num ${h.pts >= 0 ? 'pos' : 'neg'}">${h.pts >= 0 ? '+' : ''}${h.pts}</td></tr>`).join('')}</tbody></table></div>`;
+  }
+  function uPoints(u, el) {
+    const h = D(u).history || [];
+    const sum = k => h.filter(x => x.kind === k).reduce((a, x) => a + x.pts, 0);
+    el.innerHTML = `<div class="kv"><div><span>Earned</span><b class="pos">+${sum('earn').toLocaleString('en-IN')}</b></div><div><span>Redeemed</span><b class="neg">${sum('redeem').toLocaleString('en-IN')}</b></div><div><span>Wardrobe</span><b class="neg">${sum('spend').toLocaleString('en-IN')}</b></div><div><span>Admin</span><b>${sum('admin').toLocaleString('en-IN')}</b></div><div><span>Undone</span><b>${sum('undo').toLocaleString('en-IN')}</b></div></div>
+      <section class="card"><div class="card-head"><h2>All points history (${h.length})</h2><button class="btn btn-sm" data-act="points" type="button">± Points</button></div>${histTable(h)}</section>`;
+    el.querySelector('[data-act]').addEventListener('click', () => userAction(u, 'points'));
+  }
+  function uTasks(u, el) {
+    const ts = D(u).tasks || [];
+    el.innerHTML = `<section class="card"><div class="card-head"><h2>Tasks and routines (${ts.length})</h2></div>${ts.length ? `<div class="table-wrap"><table><thead><tr><th>Task</th><th>Category</th><th>Size</th><th>Repeat</th><th>Time</th><th>Tiny version</th><th>Done (30d)</th><th></th></tr></thead><tbody>${ts.map(t => {
+      let n = 0; for (let i = 0; i < 30; i++) { const dl = (D(u).log || {})[daysAgo(i)]; if (dl && (dl.tasks || {})[t.id] === 'done') n++; }
+      return `<tr><td class="wrap"><b>${esc(t.title)}</b></td><td>${esc(t.cat)}</td><td>${esc(SIZE[t.size] || t.size)}</td><td>${esc(t.repeat)}${t.date ? ' · ' + esc(t.date) : ''}</td><td class="mono">${esc(t.time || '—')}</td><td class="wrap dim">${esc(t.tiny || '')}</td><td class="num">${n}</td><td><button class="btn btn-sm" data-edit="${esc(t.id)}" type="button">Edit</button> <button class="btn btn-sm btn-danger" data-del="${esc(t.id)}" type="button">Remove</button></td></tr>`;
+    }).join('')}</tbody></table></div>` : '<p class="empty">No tasks.</p>'}</section>`;
+    el.querySelectorAll('[data-edit]').forEach(b => b.addEventListener('click', () => {
+      const t = ts.find(x => x.id === b.dataset.edit);
+      modal('Edit task', `<label>Title<input name="title" maxlength="70" value="${esc(t.title)}" required></label><label>Size<select name="size"><option value="s">Small · 10 pts</option><option value="m">Medium · 20 pts</option><option value="l">Big · 35 pts</option></select></label><label>Time<input name="time" type="time" value="${esc(t.time || '')}"></label><label>Tiny version<input name="tiny" maxlength="70" value="${esc(t.tiny || '')}"></label>`,
+        async v => { if (!v('title').trim()) return 'Add a title.'; await saveUser(u, x => { const y = x.tasks.find(z => z.id === t.id); Object.assign(y, { title: v('title').trim(), size: v('size'), time: v('time'), tiny: v('tiny').trim() }); }, 'task.edit', { task: t.title }); });
+      document.querySelector('.modal select[name="size"]').value = t.size;
+    }));
+    el.querySelectorAll('[data-del]').forEach(b => b.addEventListener('click', () => {
+      const t = ts.find(x => x.id === b.dataset.del);
+      modal('Remove task?', `<p class="muted">Remove "<b>${esc(t.title)}</b>" from this user's plan. Past points stay.</p>`, async () => { await saveUser(u, x => { x.tasks = x.tasks.filter(z => z.id !== t.id); }, 'task.remove', { task: t.title }); }, 'Remove');
+    }));
+  }
+  function uMeds(u, el) {
+    const ms = D(u).meds || [];
+    el.innerHTML = `<section class="card"><div class="card-head"><h2>Medicines (${ms.length})</h2><span class="small warn" style="color:var(--warn)">Health data: view only when helping the user.</span></div>${ms.length ? `<div class="table-wrap"><table><thead><tr><th>Medicine</th><th>Dose</th><th>Times</th><th>Note</th><th>Taken (7d)</th><th>Status</th><th></th></tr></thead><tbody>${ms.map(m => {
+      let t = 0, ok = 0; for (let i = 0; i < 7; i++) { const dl = (D(u).log || {})[daysAgo(i)] || {}; (m.times || []).forEach(tm => { const v = (dl.doses || {})[m.id + '@' + tm]; if (v) { t++; if (v === 'taken') ok++; } }); }
+      return `<tr><td><b>${esc(m.name)}</b></td><td>${esc(m.dose || '')}</td><td class="mono">${esc((m.times || []).join(', '))}</td><td class="wrap dim">${esc(m.note || '')}</td><td class="num">${ok}/${t}</td><td>${m.paused ? '<span class="pill warn">paused</span>' : '<span class="pill ok">active</span>'}</td><td><button class="btn btn-sm" data-pause="${esc(m.id)}" type="button">${m.paused ? 'Resume' : 'Pause'}</button> <button class="btn btn-sm btn-danger" data-del="${esc(m.id)}" type="button">Remove</button></td></tr>`;
+    }).join('')}</tbody></table></div>` : '<p class="empty">No medicines.</p>'}<p class="muted small" style="margin:10px 0 0">Only the user (with their doctor) should change doses or times. Pause or remove here only if they ask support to.</p></section>`;
+    el.querySelectorAll('[data-pause]').forEach(b => b.addEventListener('click', async () => { const m = ms.find(x => x.id === b.dataset.pause); await saveUser(u, x => { const y = x.meds.find(z => z.id === m.id); y.paused = !y.paused; }, m.paused ? 'med.resume' : 'med.pause', { medicine: m.name }); }));
+    el.querySelectorAll('[data-del]').forEach(b => b.addEventListener('click', () => { const m = ms.find(x => x.id === b.dataset.del); modal('Remove medicine?', `<p class="muted">Remove <b>${esc(m.name)}</b> from this user's schedule? Do this only if the user asked.</p>`, async () => { await saveUser(u, x => { x.meds = x.meds.filter(z => z.id !== m.id); }, 'med.remove', { medicine: m.name }); }, 'Remove'); }));
+  }
+  function uLog(u, el) {
+    const d = D(u), keys = Object.keys(d.log || {}).sort().reverse();
+    el.innerHTML = `<section class="card"><div class="card-head"><h2>Daily log (${keys.length} days)</h2></div>${keys.length ? `<div class="table-wrap"><table><thead><tr><th>Day</th><th>Tasks done</th><th>Doses taken</th><th>Doses skipped</th><th>Details</th></tr></thead><tbody>${keys.map(k => {
+      const dl = d.log[k], tv = Object.entries(dl.tasks || {}), dv = Object.entries(dl.doses || {});
+      const tn = id => ((d.tasks || []).find(t => t.id === id) || {}).title || id, mn = key => { const [id, tm] = key.split('@'); return (((d.meds || []).find(m => m.id === id) || {}).name || id) + ' ' + (tm || ''); };
+      return `<tr><td class="mono">${esc(k)}${d.restDay === k ? ' <span class="pill">rest</span>' : ''}</td><td class="num">${tv.filter(x => x[1] === 'done').length}</td><td class="num pos">${dv.filter(x => x[1] === 'taken').length}</td><td class="num neg">${dv.filter(x => /skip/.test(x[1])).length}</td><td class="wrap small">${tv.map(([id, v]) => esc(tn(id)) + ': ' + esc(v)).concat(dv.map(([id, v]) => '💊 ' + esc(mn(id)) + ': ' + esc(v))).join(' · ')}</td></tr>`;
+    }).join('')}</tbody></table></div>` : '<p class="empty">No days logged yet.</p>'}</section>`;
+  }
+  function uRewards(u, el) {
+    const r = D(u).redemptions || [];
+    el.innerHTML = `<section class="card"><div class="card-head"><h2>Rewards claimed (${r.length})</h2></div>${r.length ? `<div class="table-wrap"><table><thead><tr><th>When</th><th>Reward</th><th>Code / UPI</th><th>Value</th></tr></thead><tbody>${r.map(x => `<tr><td class="small">${fmtTime(x.at)}</td><td>${esc(x.title || x.rewardId)}</td><td class="mono">${esc(x.code || x.upi || '—')}</td><td class="num">₹${esc(x.value)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">No rewards claimed.</p>'}</section>`;
+  }
+  function uWardrobe(u, el) {
+    const d = D(u), a = d.avatar || {}, w = d.wardrobe || {};
+    el.innerHTML = `<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(280px,1fr))">
+      <section class="card"><div class="card-head"><h2>Character</h2></div><pre class="code">${esc(JSON.stringify(a, null, 2))}</pre><p class="muted small">Bought: ${esc(((d.closet || {}).owned || []).join(', ') || 'nothing yet')}</p></section>
+      <section class="card"><div class="card-head"><h2>MOMO</h2></div><pre class="code">${esc(JSON.stringify(w.equipped || {}, null, 2))}</pre><p class="muted small">Bought: ${esc((w.owned || []).join(', ') || 'nothing yet')}</p></section></div>`;
+  }
+  function uSettings(u, el) {
+    const d = D(u), c = d.caregiver || {};
+    el.innerHTML = `<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(280px,1fr))">
+      <section class="card"><div class="card-head"><h2>Caregiver</h2><button class="btn btn-sm" data-act="profile" type="button">Edit</button></div><table><tbody><tr><td class="dim">Name</td><td>${esc(c.name || '—')}</td></tr><tr><td class="dim">Phone</td><td class="mono">${esc(c.phone || '—')}</td></tr><tr><td class="dim">Consent given</td><td>${c.consent ? '<span class="pill ok">yes</span>' : '<span class="pill">no</span>'}</td></tr><tr><td class="dim">Alerts</td><td>${c.alerts ? 'on, after ' + (c.alertAfter || 2) + ' misses in a row' : 'off'}</td></tr></tbody></table></section>
+      <section class="card"><div class="card-head"><h2>App settings</h2></div><pre class="code">${esc(JSON.stringify(d.settings || {}, null, 2))}</pre></section></div>`;
+    el.querySelector('[data-act]').addEventListener('click', () => userAction(u, 'profile'));
+  }
+  function uAdmin(u, el) {
+    const list = (audit || []).filter(a => a.user_id === u.id);
+    el.innerHTML = `<section class="card"><div class="card-head"><h2>Admin changes to this user</h2></div>${auditTable(list)}</section>`;
+  }
+  function uRaw(u, el) {
+    el.innerHTML = `<section class="card"><div class="card-head"><h2>Raw app data</h2><span class="dim small">Edit with care. Invalid JSON is rejected.</span><button class="btn btn-primary btn-sm" id="raw-save" type="button">Save changes</button></div>
+      <textarea class="raw" id="raw" spellcheck="false" aria-label="Raw app data (JSON)">${esc(JSON.stringify(D(u), null, 2))}</textarea></section>`;
+    $('raw-save').addEventListener('click', () => {
+      let next; try { next = JSON.parse($('raw').value); } catch (e) { toast('Invalid JSON: ' + e.message, true); return; }
+      if (!next || typeof next !== 'object' || Array.isArray(next)) { toast('Data must be a JSON object.', true); return; }
+      const changed = Object.keys(Object.assign({}, D(u), next)).filter(k => JSON.stringify(D(u)[k]) !== JSON.stringify(next[k]));
+      if (!changed.length) { toast('Nothing changed.'); return; }
+      modal('Save raw data?', `<p class="muted">Changed fields: <span class="mono">${esc(changed.join(', '))}</span></p>`, async () => { await saveUser(u, x => { Object.keys(x).forEach(k => delete x[k]); Object.assign(x, next); }, 'raw.edit', { fields: changed }); }, 'Save');
+    });
+  }
+
+  /* ---- cross-user pages ---- */
+  function feed() {
+    const out = [];
+    users.forEach(u => (D(u).history || []).forEach(h => out.push(Object.assign({ u }, h))));
+    return out.sort((a, b) => (b.at || 0) - (a.at || 0));
+  }
+  function feedTable(list, compact) {
+    if (!list.length) return '<p class="empty">No activity yet.</p>';
+    return `<div class="table-wrap"><table><thead><tr><th>When</th><th>User</th><th>What</th>${compact ? '' : '<th>Type</th>'}<th>Points</th></tr></thead><tbody>${list.map(h => `<tr class="click" data-id="${esc(h.u.id)}"><td class="small">${ago(h.at)}</td><td><b>${esc(nameOf(h.u))}</b></td><td class="wrap">${esc(h.label)}</td>${compact ? '' : `<td><span class="pill">${esc(h.kind || '')}</span></td>`}<td class="num ${h.pts >= 0 ? 'pos' : 'neg'}">${h.pts >= 0 ? '+' : ''}${h.pts}</td></tr>`).join('')}</tbody></table></div>`;
+  }
+  function bindRows() { document.querySelectorAll('tr.click[data-id]').forEach(tr => tr.addEventListener('click', () => { location.hash = '#/user/' + tr.dataset.id; })); }
+  function activity() {
+    const kind = route[1] || 'all';
+    const list = feed().filter(h => kind === 'all' || h.kind === kind).slice(0, 300);
+    $('main').innerHTML = `<div class="crumbs">~/activity</div><h1>Activity</h1><p class="muted">Every points event across all users, newest first.</p>
+      <div class="toolbar" style="margin:12px 0">${['all', 'earn', 'redeem', 'spend', 'admin', 'undo'].map(k => `<a class="btn btn-sm ${k === kind ? 'btn-primary' : ''}" href="#/activity/${k}">${k}</a>`).join('')}</div>
+      <section class="card">${feedTable(list)}</section>`;
+    bindRows();
+  }
+  function rewards() {
+    const list = [];
+    users.forEach(u => (D(u).redemptions || []).forEach(r => list.push(Object.assign({ u }, r))));
+    list.sort((a, b) => (b.at || 0) - (a.at || 0));
+    const total = list.reduce((a, r) => a + (r.value || 0), 0);
+    $('main').innerHTML = `<div class="crumbs">~/rewards</div><h1>Rewards claimed</h1><p class="muted">${list.length} claims · ₹${total.toLocaleString('en-IN')} total</p>
+      <section class="card" style="margin-top:12px">${list.length ? `<div class="table-wrap"><table><thead><tr><th>When</th><th>User</th><th>Reward</th><th>Code / UPI</th><th>Value</th></tr></thead><tbody>${list.map(r => `<tr class="click" data-id="${esc(r.u.id)}"><td class="small">${fmtTime(r.at)}</td><td><b>${esc(nameOf(r.u))}</b> <span class="dim small">${esc(r.u.email)}</span></td><td>${esc(r.title || r.rewardId)}</td><td class="mono">${esc(r.code || r.upi || '—')}</td><td class="num">₹${esc(r.value)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">No claims yet.</p>'}</section>`;
+    bindRows();
+  }
+  function medicines() {
+    const rows = users.filter(u => (D(u).meds || []).length).map(u => ({ u, a7: adherence(D(u), 7), a30: adherence(D(u), 30), meds: D(u).meds.length, cg: (D(u).caregiver || {}).name }));
+    rows.sort((x, y) => (parseInt(x.a7, 10) || 101) - (parseInt(y.a7, 10) || 101));
+    $('main').innerHTML = `<div class="crumbs">~/medicines</div><h1>Medicine adherence</h1><p class="muted">Lowest 7-day adherence first, so you can see who may need a nudge.</p>
+      <section class="card" style="margin-top:12px">${rows.length ? `<div class="table-wrap"><table><thead><tr><th>User</th><th>Medicines</th><th>7 days</th><th>30 days</th><th>Caregiver</th></tr></thead><tbody>${rows.map(r => `<tr class="click" data-id="${esc(r.u.id)}"><td><b>${esc(nameOf(r.u))}</b> <span class="dim small">${esc(r.u.email)}</span></td><td class="num">${r.meds}</td><td class="num ${parseInt(r.a7, 10) < 70 ? 'neg' : 'pos'}">${r.a7}</td><td class="num">${r.a30}</td><td>${esc(r.cg || '—')}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">No users with medicines yet.</p>'}</section>`;
+    bindRows();
+  }
+  function auditTable(list) {
+    if (audit === null) return '<p class="empty">The admin log table isn\'t set up yet. See <a href="#/setup">Setup</a>.</p>';
+    if (!list.length) return '<p class="empty">No admin changes yet.</p>';
+    return `<div class="table-wrap"><table><thead><tr><th>When</th><th>Admin</th><th>User</th><th>Action</th><th>Detail</th></tr></thead><tbody>${list.map(a => `<tr class="click" data-id="${esc(a.user_id)}"><td class="small">${fmtTime(a.at)}</td><td class="mono small">${esc(a.admin_email)}</td><td class="mono small">${esc(a.user_email)}</td><td><span class="pill warn">${esc(a.action)}</span></td><td class="wrap mono small">${esc(JSON.stringify(a.detail || {}))}</td></tr>`).join('')}</tbody></table></div>`;
+  }
+  function auditPage() {
+    $('main').innerHTML = `<div class="crumbs">~/audit</div><h1>Admin log</h1><p class="muted">Every change made from this console: who, when, to whom and what.</p><section class="card" style="margin-top:12px">${auditTable(audit || [])}</section>`;
+    bindRows();
+  }
+  function setupPage() {
+    $('main').innerHTML = `<div class="crumbs">~/setup</div><h1>Setup</h1>
+      <section class="card" style="margin-top:12px"><div class="card-head"><h2>Status</h2></div><table><tbody>
+        <tr><td>Read all users</td><td><span class="pill ok">working</span></td></tr>
+        <tr><td>Editing users (admin_rev column)</td><td>${hasRev ? '<span class="pill ok">ready</span>' : '<span class="pill bad">run the SQL below</span>'}</td></tr>
+        <tr><td>Admin log table</td><td>${audit !== null ? '<span class="pill ok">ready</span>' : '<span class="pill bad">run the SQL below</span>'}</td></tr></tbody></table></section>
+      <section class="card" style="margin-top:14px"><div class="card-head"><h2>One-time SQL</h2><button class="btn btn-sm" id="copy-sql" type="button">Copy</button></div>
+        <p class="muted">Open Supabase → SQL Editor → New query, paste this, and click Run. It lets admins edit users and records every change. Safe to run more than once.</p>
+        <pre class="code" id="sql">${esc(SQL)}</pre></section>`;
+    $('copy-sql').addEventListener('click', () => { navigator.clipboard.writeText(SQL).then(() => toast('SQL copied.')); });
+  }
+  const SQL = `-- MOMENTUM admin: editing + admin log (run once in Supabase SQL Editor)
+alter table public.momentum_users add column if not exists admin_rev integer not null default 0;
+
+drop policy if exists "admins can update users" on public.momentum_users;
+create policy "admins can update users" on public.momentum_users
+  for update using (public.is_momentum_admin()) with check (public.is_momentum_admin());
+
+drop policy if exists "admins can delete users" on public.momentum_users;
+create policy "admins can delete users" on public.momentum_users
+  for delete using (public.is_momentum_admin());
+
+create table if not exists public.momentum_admin_log (
+  id bigint generated always as identity primary key,
+  at timestamptz not null default now(),
+  admin_email text not null,
+  user_id uuid,
+  user_email text,
+  action text not null,
+  detail jsonb not null default '{}'::jsonb
+);
+alter table public.momentum_admin_log enable row level security;
+
+drop policy if exists "admins read admin log" on public.momentum_admin_log;
+create policy "admins read admin log" on public.momentum_admin_log
+  for select using (public.is_momentum_admin());
+
+drop policy if exists "admins write admin log" on public.momentum_admin_log;
+create policy "admins write admin log" on public.momentum_admin_log
+  for insert with check (public.is_momentum_admin());`;
+
+  boot();
+})();
