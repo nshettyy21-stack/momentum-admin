@@ -680,7 +680,7 @@
     const el = $('st-push'); if (!el) return;
     try {
       const r = await fetch(SB_URL + '/functions/v1/momentum-push?key');
-      const j = r.ok ? await r.json() : null;
+      let j = null; try { j = await r.json(); } catch (e) { j = null; }
       el.innerHTML = j && j.publicKey ? '<span class="pill ok">working</span>' : `<span class="pill bad">not deployed yet</span><div class="small dim mono">${esc(r.status + ' ' + (j && j.error ? j.error : r.statusText || ''))}</div>`;
     } catch (e) { if ($('st-push')) $('st-push').innerHTML = '<span class="pill bad">not deployed yet</span><div class="small dim mono">see the steps below</div>'; }
   }
