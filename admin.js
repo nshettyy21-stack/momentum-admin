@@ -1120,15 +1120,30 @@ create table if not exists public.momentum_admins (
   added_by text,
   added_at timestamptz not null default now()
 );
+-- If an admin list already existed, keep everyone on it as a full admin and add the new columns.
+alter table public.momentum_admins add column if not exists email text;
+alter table public.momentum_admins add column if not exists name text not null default '';
+alter table public.momentum_admins add column if not exists role text not null default 'admin';
+alter table public.momentum_admins alter column role set default 'support';
+alter table public.momentum_admins add column if not exists active boolean not null default true;
+alter table public.momentum_admins add column if not exists added_by text;
+alter table public.momentum_admins add column if not exists added_at timestamptz not null default now();
 alter table public.momentum_admins enable row level security;
 -- Keep whoever is admin today (the owner) as a built-in admin, then let the list add more.
+-- If the old admin check simply read this list, roles from the list now decide instead
+-- (otherwise a support agent added to the list would pass the old check as a full admin).
 do $do$
 declare def text;
 begin
   if to_regprocedure('public.momentum_is_owner()') is null then
-    def := pg_get_functiondef('public.is_momentum_admin()'::regprocedure);
-    def := replace(def, 'public.is_momentum_admin()', 'public.momentum_is_owner()');
-    execute def;
+    def := coalesce(pg_get_functiondef(to_regprocedure('public.is_momentum_admin()')), '');
+    if def = '' or position('momentum_admins' in def) > 0 then
+      execute 'create function public.momentum_is_owner() returns boolean language sql stable as $x$ select false $x$';
+    else
+      execute replace(def, 'public.is_momentum_admin()', 'public.momentum_is_owner()');
+    end if;
+  elsif position('momentum_admins' in pg_get_functiondef('public.momentum_is_owner()'::regprocedure)) > 0 then
+    execute 'create or replace function public.momentum_is_owner() returns boolean language sql stable as $x$ select false $x$';
   end if;
 end $do$;
 create or replace function public.momentum_team_role() returns text
@@ -1340,6 +1355,7 @@ language sql stable security definer set search_path = public as $fn$ select pub
 
 create or replace function public.momentum_earn(p_kind text, p_id text, p_day date, p_proof text default null) returns jsonb
 language plpgsql security definer set search_path = public as $fn$
+#variable_conflict use_column
 declare
   uid uuid := auth.uid(); today date := (now() at time zone 'Asia/Kolkata')::date;
   d jsonb; plan text; mult numeric; st public.momentum_settings; t jsonb; m jsonb;
