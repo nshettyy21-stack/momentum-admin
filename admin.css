@@ -167,3 +167,15 @@ textarea { width: 100%; resize: vertical; }
 td.r, th.r { text-align: right; }
 /* support agents only see the support inbox */
 body.role-support .side .nav:not([data-staff]), body.role-support .side .sep, body.role-support #refresh { display: none; }
+
+/* points safety */
+.flags { margin: 6px 0 0; padding-left: 18px; color: var(--warn); }
+.flags li { margin: 2px 0; }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+.kpi { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; display: grid; gap: 4px; }
+.kpi b { font-size: 22px; }
+.proofs { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
+.proofs figure { margin: 0; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--panel-2); }
+.proofs .ph { aspect-ratio: 4 / 3; display: grid; place-items: center; background: #000; }
+.proofs img { width: 100%; height: 100%; object-fit: cover; }
+.proofs figcaption { padding: 8px 10px; display: grid; gap: 6px; }

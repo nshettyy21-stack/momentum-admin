@@ -27,6 +27,8 @@ Admin console for the MOMENTUM app: https://nshettyy21-stack.github.io/momentum-
   - quick replies, "mark solved", and who handled or solved each ticket
 - **Admin team:** add people as **Admin** (full access) or **Support agent** (Support inbox only), change roles, pause or remove them. The database enforces the roles through row-level security. For each person the page shows tickets solved, replies, changes to users, logins and last active, plus a team activity feed. Logins, role changes and solved tickets go into the admin log.
 - **Settings:** switch the app's Christmas event on or off for everyone, with an end date and snowfall, a preview link, and a one-tap Christmas greeting (banner plus phones).
+- **Points safety:** money in and out this month, red flags for each person, photo proof (remove points if a photo doesn't show it), the payouts to send (only server-checked claims appear here) and blocked attempts. Admin point changes also go into the verified ledger.
+- **Settings → Points rules:** monthly payout cap (% of plan price, 50% by default), the most points a day, and the share of tasks that get a photo spot check.
 - **Admin log:** every change, with who made it, when, the user and the details.
 - **Terminal:** type `help` in the command bar, e.g. `open priya`, `points priya@x.com +100 bonus`, `plan priya@x.com plus`, `stats`, `tag priya@x.com vip`, `announce New feature today!`. Press **Ctrl+K** or **/** to jump to the command bar.
 

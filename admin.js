@@ -24,7 +24,7 @@
   };
   const SIZE = { s: 'Small', m: 'Medium', l: 'Big' };
 
-  let me = null, myRole = null, team = null, teamErr = '', appSettings = null, users = [], allUsers = [], pushSubs = null, audit = [], notes = {}, news = null, filterTag = '', timer = null, sortK = 'last_seen', sortDir = -1, filterPlan = 'all', query = '';
+  let me = null, myRole = null, ledger = null, rejects = [], team = null, teamErr = '', appSettings = null, users = [], allUsers = [], pushSubs = null, audit = [], notes = {}, news = null, filterTag = '', timer = null, sortK = 'last_seen', sortDir = -1, filterPlan = 'all', query = '';
   let route = ['overview'], uTab = 'overview';
   const D = u => u.data || {};
   function activeDay(d, k) { const l = (d.log || {})[k]; return !!(l && (l.rest || l.freeze || Object.values(l.tasks || {}).includes('done') || Object.values(l.doses || {}).includes('taken'))); }
@@ -101,6 +101,10 @@
     appSettings = st.error ? null : (st.data || {}); setupErr.news = an.error ? an.error.message : '';
     if (!quiet && (a.error || an.error)) log('setup check: ' + [setupErr.log, setupErr.news].filter(Boolean).join(' | '), 'err');
     allUsers.forEach(u => { u.streak = streakOf(D(u)); u.tags = (notes[u.id] || {}).tags || []; });
+    const lg = await sb.from('momentum_points').select('*').order('at', { ascending: false }).limit(20000);
+    ledger = lg.error ? null : (lg.data || []);
+    const rj = await sb.from('momentum_points_rejects').select('*').order('at', { ascending: false }).limit(2000);
+    rejects = rj.error ? [] : (rj.data || []);
     const tm = await sb.from('momentum_admins').select('*').order('added_at', { ascending: true });
     team = tm.error ? null : (tm.data || []); teamErr = tm.error ? tm.error.message : '';
     const ps = await sb.from('momentum_push_subs').select('user_id');
@@ -165,6 +169,7 @@
     'insights | news | support | settings   open those pages',
     'season christmas | season off   turn the Christmas event on or off',
     'tickets                     list open support tickets',
+    'safety                      red flags, photo proof and payouts',
     'team                        admins, support agents and what each has done',
     'refresh                      reload data',
     'clear                        clear the terminal'
@@ -229,7 +234,7 @@
         if (!body) { log('usage: announce <message>', 'err'); break; }
         await sendNews({ title: 'News from MOMENTUM', body, audience: 'all' }); break;
       }
-      case 'insights': case 'news': case 'support': case 'settings': location.hash = '#/' + cmd.toLowerCase(); break;
+      case 'insights': case 'news': case 'support': case 'settings': case 'safety': location.hash = '#/' + cmd.toLowerCase(); break;
       case 'season': {
         const v = (args[0] || '').toLowerCase();
         if (!['christmas', 'off'].includes(v)) { log('usage: season christmas | season off', 'err'); break; }
@@ -241,13 +246,20 @@
   }
 
   /* ---------------- actions ---------------- */
-  function adjustPoints(u, n, reason) {
-    return saveUser(u, d => {
+  async function adjustPoints(u, n, reason) {
+    const okSaved = await saveUser(u, d => {
       d.points = Math.max(0, (d.points | 0) + n);
       d.history = d.history || [];
       d.history.unshift({ day: today(), at: Date.now(), label: reason, pts: n, kind: 'admin' });
       d.history = d.history.slice(0, 200);
     }, 'points', { change: n, reason });
+    // verified points: the change goes into the ledger too, so the app keeps it
+    if (okSaved && ledger) {
+      const row = { user_id: u.id, day: today(), kind: 'admin', status: 'ok', ref: 'admin:' + Date.now(), label: reason, pts: n, meta: { by: me.email } };
+      const { error } = await sb.from('momentum_points').insert(row);
+      if (error) log('ledger not updated: ' + error.message, 'err'); else ledger.push(Object.assign({ at: new Date().toISOString(), status: 'ok' }, row));
+    }
+    return okSaved;
   }
   function setPlan(u, p) {
     return saveUser(u, d => { d.plan = Object.assign({}, d.plan || {}, { id: p, since: today() }); }, 'plan', { from: (D(u).plan || {}).id || 'basic', to: p });
@@ -306,7 +318,7 @@
   function render() {
     if (!me) return;
     if (myRole === 'support' && route[0] !== 'support') { location.hash = '#/support'; return; }
-    const v = { team: teamPage, overview, insights, support: () => window.MomentumSupport && MomentumSupport.page(route), settings: settingsPage, news: newsPage, users: usersPage, user: userPage, activity, rewards, medicines, audit: auditPage, setup: setupPage }[route[0]] || overview;
+    const v = { safety: safetyPage, team: teamPage, overview, insights, support: () => window.MomentumSupport && MomentumSupport.page(route), settings: settingsPage, news: newsPage, users: usersPage, user: userPage, activity, rewards, medicines, audit: auditPage, setup: setupPage }[route[0]] || overview;
     v();
   }
 
@@ -532,7 +544,24 @@
           <div class="toolbar"><button class="btn btn-primary" type="submit">Save</button><a class="btn" href="../momentum/?season=christmas#today" target="_blank" rel="noopener">Preview in the app</a></div>
         </form>
         <div class="toolbar" style="margin-top:14px"><button class="btn" id="xmas-greet" type="button">📣 Send a Christmas greeting (banner + phones)</button></div>
-        ${st.updated_at ? `<p class="small dim">Last changed ${fmtTime(st.updated_at)} by ${esc(st.updated_by || '')}</p>` : ''}</section>`;
+        ${st.updated_at ? `<p class="small dim">Last changed ${fmtTime(st.updated_at)} by ${esc(st.updated_by || '')}</p>` : ''}</section>
+      <section class="card" style="margin-top:14px"><div class="card-head"><h2>💰 Points rules</h2></div>
+        <p class="muted">The database enforces these for everyone. The payout cap keeps MOMENTUM profitable: a person can never claim rewards worth more than this share of their plan's price in a month (right now Basic ₹${Math.floor(299 * ((st.payout_pct || 50) / 100))} and Plus ₹${Math.floor(399 * ((st.payout_pct || 50) / 100))}).</p>
+        <form id="rules-form" class="grid" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-top:10px">
+          <label>Monthly payout cap (% of plan price)<input type="number" name="pct" min="0" max="100" value="${st.payout_pct == null ? 50 : st.payout_pct}"></label>
+          <label>Most points a day<input type="number" name="max" min="0" max="5000" value="${st.daily_max == null ? 400 : st.daily_max}"></label>
+          <label>Random photo spot checks (% of tasks)<input type="number" name="spot" min="0" max="100" value="${st.spot_check_pct == null ? 7 : st.spot_check_pct}"></label>
+          <div class="toolbar"><button class="btn btn-primary" type="submit">Save rules</button></div></form></section>`;
+    $('rules-form').addEventListener('submit', async e => {
+      e.preventDefault(); const f = e.target, n = (x, lo, hi) => Math.max(lo, Math.min(hi, parseInt(x, 10) || 0));
+      const patch = { payout_pct: n(f.pct.value, 0, 100), daily_max: n(f.max.value, 0, 5000), spot_check_pct: n(f.spot.value, 0, 100) };
+      const row = Object.assign({ id: 1, season: null, season_ends: null, snow: true }, appSettings || {}, patch, { updated_at: new Date().toISOString(), updated_by: me.email });
+      const { error } = await sb.from('momentum_settings').upsert(row, { onConflict: 'id' });
+      if (error) { toast('Could not save: ' + error.message, true); return; }
+      appSettings = row;
+      await sb.from('momentum_admin_log').insert({ admin_email: me.email, user_id: null, user_email: '(everyone)', action: 'settings.points', detail: patch });
+      log(`points rules · cap ${patch.payout_pct}% · ${patch.daily_max}/day · spot checks ${patch.spot_check_pct}%`, 'ok'); toast('Points rules saved.'); settingsPage();
+    });
     $('season-form').addEventListener('submit', e => { e.preventDefault(); const f = e.target; saveSeason({ season: f.on.checked ? 'christmas' : null, season_ends: f.ends.value || null, snow: f.snow.checked }); });
     $('xmas-greet').addEventListener('click', async () => {
       if (!confirm('Send "Merry Christmas from MOMENTUM" to everyone, as a banner and a phone notification?')) return;
@@ -579,12 +608,110 @@
     }).join('');
     el.innerHTML = `<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(300px,1fr))">
       <section class="card"><div class="card-head"><h2>Last 28 days</h2><span class="dim small">tasks + doses per day</span></div><div class="heat">${heat}</div></section>
+      ${verifiedCard(u)}
       <section class="card"><div class="card-head"><h2>Recent points</h2></div>${histTable((d.history || []).slice(0, 8))}</section>
       <section class="card"><div class="card-head"><h2>Today</h2></div>${todayList(d)}</section>
       <section class="card"><div class="card-head"><h2>Account</h2></div><table><tbody>
         <tr><td class="dim">Plan since</td><td>${esc((d.plan || {}).since || '—')}</td></tr><tr><td class="dim">Renews</td><td>${esc((d.plan || {}).renews || '—')}</td></tr>
         <tr><td class="dim">Language</td><td>${esc((d.settings || {}).language || 'en')}</td></tr><tr><td class="dim">Example data</td><td>${d.sample ? '<span class="pill warn">still on</span>' : 'cleared'}</td></tr>
         <tr><td class="dim">Set-up done</td><td>${d.onboarded ? 'yes' : 'no'}</td></tr><tr><td class="dim">Last sync</td><td>${fmtTime(u.updated_at)}</td></tr><tr><td class="dim">Admin edits</td><td class="num">${u.admin_rev | 0}</td></tr></tbody></table></section></div>`;
+  }
+  /* ---------------- verified points & red flags ---------------- */
+  const IST = s => new Date(new Date(s).getTime() + 330 * 60000);
+  const ledgerOf = id => (ledger || []).filter(r => r.user_id === id);
+  function verified(id) {
+    const L = ledgerOf(id), month = today().slice(0, 7);
+    return {
+      balance: L.filter(r => r.status === 'ok').reduce((a, r) => a + r.pts, 0),
+      held: L.filter(r => r.status === 'held').length,
+      paidMonth: L.filter(r => r.status === 'ok' && r.kind === 'redeem' && (r.at || '').slice(0, 7) === month).reduce((a, r) => a + Number(r.value_inr || 0), 0),
+      photos: L.filter(r => r.verified === 'photo').length, carer: L.filter(r => r.verified === 'caregiver').length, timers: L.filter(r => r.verified === 'timer').length
+    };
+  }
+  /** Reasons to look closer at someone. Each is a signal, not proof: check before acting. */
+  function flagsOf(u) {
+    if (!ledger) return [];
+    const L = ledgerOf(u.id), out = [], v = verified(u.id), week = Date.now() - 7 * 864e5;
+    if ((u.points | 0) > v.balance + 100) out.push(['tamper', `App shows ${((u.points | 0) - v.balance).toLocaleString('en-IN')} more points than verified`]);
+    const byDay = {};
+    L.filter(r => r.kind === 'task' && r.status !== 'void').forEach(r => { (byDay[r.day] = byDay[r.day] || []).push(new Date(r.at).getTime()); });
+    const fast = Object.values(byDay).filter(ts => { ts.sort((a, b) => a - b); for (let i = 0; i + 4 < ts.length; i++) if (ts[i + 4] - ts[i] < 120000) return true; return false; }).length;
+    if (fast) out.push(['fast', `Ticked 5+ tasks within 2 minutes on ${fast} day${fast > 1 ? 's' : ''}`]);
+    const night = L.filter(r => ['task', 'dose'].includes(r.kind) && r.status !== 'void' && Date.now() - new Date(r.at) < 14 * 864e5 && IST(r.at).getUTCHours() >= 1 && IST(r.at).getUTCHours() < 5).length;
+    if (night >= 3) out.push(['night', `${night} items ticked between 1 and 5 am (last 14 days)`]);
+    const mins = {};
+    L.filter(r => r.kind === 'task' && r.status !== 'void').forEach(r => { const k = IST(r.at).toISOString().slice(11, 16); (mins[k] = mins[k] || new Set()).add(r.day); });
+    const same = Object.entries(mins).find(([, s]) => s.size >= 5);
+    if (same) out.push(['robot', `Ticks tasks at exactly ${same[0]} on ${same[1].size} different days`]);
+    const rj = rejects.filter(r => r.user_id === u.id && new Date(r.at) > week).length;
+    if (rj >= 5) out.push(['rejects', `${rj} blocked point attempts this week`]);
+    const voids = L.filter(r => r.status === 'void' && new Date(r.at) > week).length;
+    if (voids >= 10) out.push(['undo', `${voids} tick-and-undo cycles this week`]);
+    const expired = L.filter(r => r.status === 'held' && Date.now() - new Date(r.at) > 48 * 3600e3).length;
+    if (expired >= 2) out.push(['photos', `Skipped ${expired} spot-check photos`]);
+    const noStock = Object.entries(D(u).log || {}).filter(([k]) => k >= daysAgo(30)).reduce((a, [, l]) => a + Object.keys(l.noStock || {}).length, 0);
+    if (noStock >= 3) out.push(['refill', `${noStock} doses logged with 0 pills left (last 30 days)`]);
+    const firstClaim = L.filter(r => r.kind === 'redeem').map(r => new Date(r.at)).sort((a, b) => a - b)[0];
+    if (firstClaim && u.created_at && firstClaim - new Date(u.created_at) < 7 * 864e5) out.push(['new', 'Claimed a reward in their first week']);
+    const upis = L.filter(r => r.kind === 'redeem' && r.meta && r.meta.upi).map(r => r.meta.upi.toLowerCase());
+    const shared = [...new Set(upis)].filter(x => (ledger || []).some(r => r.kind === 'redeem' && r.user_id !== u.id && r.meta && (r.meta.upi || '').toLowerCase() === x));
+    if (shared.length) out.push(['upi', `UPI ID used by another account too: ${shared.join(', ')}`]);
+    return out;
+  }
+  function verifiedCard(u) {
+    if (!ledger) return '<section class="card"><div class="card-head"><h2>Verified points</h2></div><p class="empty">Run the Setup SQL to switch on verified points.</p></section>';
+    const v = verified(u.id), f = flagsOf(u);
+    return `<section class="card"><div class="card-head"><h2>Verified points</h2>${f.length ? `<span class="pill warn">${f.length} flag${f.length > 1 ? 's' : ''}</span>` : '<span class="pill ok">no flags</span>'}</div><table><tbody>
+      <tr><td class="dim">Verified balance</td><td class="num"><b>${v.balance.toLocaleString('en-IN')}</b></td></tr>
+      <tr><td class="dim">The app shows</td><td class="num">${(u.points | 0).toLocaleString('en-IN')}</td></tr>
+      <tr><td class="dim">Rewards this month</td><td class="num">₹${v.paidMonth.toLocaleString('en-IN')}</td></tr>
+      <tr><td class="dim">Proof</td><td>${v.photos} photos · ${v.carer} caregiver · ${v.timers} timers${v.held ? ` · ${v.held} waiting` : ''}</td></tr></tbody></table>
+      ${f.length ? `<ul class="flags">${f.map(([, t]) => `<li>⚠️ ${esc(t)}</li>`).join('')}</ul>` : ''}</section>`;
+  }
+  async function voidRow(r, why) {
+    const { error } = await sb.from('momentum_points').update({ status: 'void', meta: Object.assign({}, r.meta, { voided_by: me.email, why }) }).eq('id', r.id);
+    if (error) { toast('Not changed: ' + error.message, true); return false; }
+    r.status = 'void';
+    const u = allUsers.find(x => x.id === r.user_id);
+    await sb.from('momentum_admin_log').insert({ admin_email: me.email, user_id: r.user_id, user_email: u ? u.email : null, action: 'points.void', detail: { ref: r.ref, label: r.label, pts: r.pts, why } });
+    log(`points · removed ${r.pts} (${r.label}) from ${u ? u.email : r.user_id}: ${why}`, 'ok');
+    return true;
+  }
+  async function safetyPage() {
+    const main = $('main');
+    if (ledger === null) { main.innerHTML = '<div class="crumbs">~/safety</div><h1>Points safety</h1><p class="empty">Verified points aren\'t switched on yet. Run the SQL on <a href="#/setup">Setup</a>.</p>'; return; }
+    const month = today().slice(0, 7), real = allUsers.filter(u => !u.isTest || showTest);
+    const revenue = real.reduce((a, u) => a + (u.plan === 'plus' ? 399 : 299), 0);
+    const payouts = ledger.filter(r => r.kind === 'redeem' && r.status === 'ok' && (r.at || '').slice(0, 7) === month);
+    const paid = payouts.reduce((a, r) => a + Number(r.value_inr || 0), 0), pct = (appSettings || {}).payout_pct || 50;
+    const flagged = real.map(u => ({ u, f: flagsOf(u) })).filter(x => x.f.length).sort((a, b) => b.f.length - a.f.length);
+    const proofs = ledger.filter(r => r.proof && r.status !== 'void' && Date.now() - new Date(r.at) < 7 * 864e5).slice(0, 40);
+    const em = id => { const u = allUsers.find(x => x.id === id); return u ? u.email : id; };
+    main.innerHTML = `<div class="crumbs">~/safety</div><h1>Points safety</h1>
+      <p class="muted">The database decides every point and checks schedules, daily limits and proof. Money only leaves through the payout list below, and never more than ${pct}% of a plan's price per person per month.</p>
+      <div class="kpis" style="margin-top:12px">
+        <div class="kpi"><span class="dim small">Plan revenue (this month, if all paid)</span><b class="num">₹${revenue.toLocaleString('en-IN')}</b></div>
+        <div class="kpi"><span class="dim small">Rewards claimed this month</span><b class="num">₹${paid.toLocaleString('en-IN')}</b></div>
+        <div class="kpi"><span class="dim small">Kept</span><b class="num">${revenue ? Math.round((1 - paid / revenue) * 100) : 100}%</b></div>
+        <div class="kpi"><span class="dim small">People flagged</span><b class="num">${flagged.length}</b></div></div>
+      <section class="card" style="margin-top:14px"><div class="card-head"><h2>Red flags</h2><span class="dim small">signals, not proof: look before acting</span></div>
+        ${flagged.length ? `<div class="table-wrap"><table><tbody>${flagged.map(({ u, f }) => `<tr class="click" data-u="${u.id}"><td><b>${esc(nameOf(u))}</b><div class="small dim mono">${esc(u.email || '')}</div></td><td><ul class="flags">${f.map(([, t]) => `<li>${esc(t)}</li>`).join('')}</ul></td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">Nobody flagged. 🎉</p>'}</section>
+      <section class="card" style="margin-top:14px"><div class="card-head"><h2>Photo proof (last 7 days)</h2></div>
+        ${proofs.length ? `<div class="proofs">${proofs.map(r => `<figure data-id="${r.id}"><div class="ph" data-path="${esc(r.proof)}">…</div><figcaption><b>${esc(r.label)}</b><span class="small dim">${esc(em(r.user_id))} · ${fmtTime(r.at)} · +${r.pts}</span><button class="btn btn-sm btn-danger" type="button" data-void="${r.id}">Not real: remove points</button></figcaption></figure>`).join('')}</div>` : '<p class="empty">No photos yet.</p>'}</section>
+      <section class="card" style="margin-top:14px"><div class="card-head"><h2>Payouts to send (this month)</h2><span class="dim small">only these were checked by the server</span></div>
+        ${payouts.length ? `<div class="table-wrap"><table><thead><tr><th>When</th><th>Person</th><th>Reward</th><th class="r">Value</th><th>UPI</th></tr></thead><tbody>${payouts.map(r => `<tr><td class="small">${fmtTime(r.at)}</td><td class="mono small">${esc(em(r.user_id))}</td><td>${esc(r.label)}</td><td class="r num">₹${Number(r.value_inr || 0)}</td><td class="mono small">${esc((r.meta || {}).upi || 'coupon')}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">No rewards claimed this month.</p>'}</section>
+      <section class="card" style="margin-top:14px"><div class="card-head"><h2>Blocked attempts</h2><span class="dim small">latest 30</span></div>
+        ${rejects.length ? `<div class="table-wrap"><table><tbody>${rejects.slice(0, 30).map(r => `<tr><td class="small">${fmtTime(r.at)}</td><td class="mono small">${esc(em(r.user_id))}</td><td class="small">${esc(r.kind || '')}</td><td>${esc(r.reason)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">None.</p>'}</section>`;
+    main.querySelectorAll('tr[data-u]').forEach(tr => tr.addEventListener('click', () => { location.hash = '#/user/' + tr.dataset.u; }));
+    main.querySelectorAll('.ph[data-path]').forEach(async el => {
+      const { data } = await sb.storage.from('momentum-proof').createSignedUrl(el.dataset.path, 600);
+      el.innerHTML = data ? `<img alt="Proof photo" src="${esc(data.signedUrl)}">` : '<span class="dim small">photo gone</span>';
+    });
+    main.querySelectorAll('[data-void]').forEach(b => b.addEventListener('click', async () => {
+      const r = ledger.find(x => String(x.id) === b.dataset.void);
+      if (!r || !confirm(`Remove ${r.pts} points for "${r.label}"? The person's app will update.`)) return;
+      if (await voidRow(r, 'photo did not show it')) { toast('Points removed.'); safetyPage(); }
+    }));
   }
   function todayList(d) {
     const dl = (d.log || {})[today()] || {};
@@ -789,6 +916,7 @@
         <tr><td>Admin log table</td><td>${audit !== null ? '<span class="pill ok">ready</span>' : '<span class="pill bad">run the SQL below</span><div class="small dim mono">' + esc(setupErr.log) + '</div>'}</td></tr>
         <tr><td>Announcements table</td><td>${news !== null ? '<span class="pill ok">ready</span>' : '<span class="pill bad">run the SQL below</span><div class="small dim mono">' + esc(setupErr.news) + '</div>'}</td></tr>
         <tr><td>Support tickets</td><td>${window.MomentumSupport && MomentumSupport.tickets !== null ? '<span class="pill ok">ready</span>' : '<span class="pill bad">run the SQL below</span>'}</td></tr>
+        <tr><td>Verified points</td><td>${ledger !== null ? '<span class="pill ok">ready</span>' : '<span class="pill bad">run the SQL below</span>'}</td></tr>
         <tr><td>Admin team &amp; roles</td><td>${team !== null ? '<span class="pill ok">ready</span>' : '<span class="pill bad">run the SQL below</span><div class="small dim mono">' + esc(teamErr) + '</div>'}</td></tr>
         <tr><td>App settings (Christmas)</td><td>${appSettings !== null ? '<span class="pill ok">ready</span>' : '<span class="pill bad">run the SQL below</span>'}</td></tr>
         <tr><td>Phone notifications function</td><td id="st-push"><span class="pill">checking…</span></td></tr>
@@ -1099,6 +1227,314 @@ grant select, insert on public.momentum_ticket_msgs to authenticated;
 grant execute on function public.momentum_my_role() to authenticated;
 grant execute on function public.is_momentum_staff() to authenticated;
 grant select on public.momentum_tickets, public.momentum_ticket_msgs to service_role;
+
+-- Verified points --------------------------------------------------------------
+-- The database, not the phone, decides points. Every point has a row here with a reason.
+alter table public.momentum_settings add column if not exists payout_pct int not null default 50;
+alter table public.momentum_settings add column if not exists daily_max int not null default 400;
+alter table public.momentum_settings add column if not exists spot_check_pct int not null default 7;
+insert into public.momentum_settings (id) values (1) on conflict (id) do nothing;
+
+create table if not exists public.momentum_points (
+  id bigint generated always as identity primary key,
+  user_id uuid not null,
+  at timestamptz not null default now(),
+  day date not null,
+  kind text not null,          -- task, dose, scratch, gift, spend, redeem, admin, opening
+  ref text not null,
+  label text not null default '',
+  pts int not null,
+  status text not null default 'ok',   -- ok, held (waiting for a spot-check photo), void
+  proof text,                  -- photo path in the momentum-proof bucket
+  verified text,               -- photo, caregiver, timer
+  value_inr numeric,           -- rewards: face value counted toward the monthly payout cap
+  meta jsonb not null default '{}'::jsonb
+);
+create unique index if not exists momentum_points_live_ref on public.momentum_points (user_id, ref) where status <> 'void';
+create index if not exists momentum_points_user_day on public.momentum_points (user_id, day);
+alter table public.momentum_points enable row level security;
+drop policy if exists "people read own points" on public.momentum_points;
+create policy "people read own points" on public.momentum_points for select using (user_id = auth.uid());
+drop policy if exists "admins manage points" on public.momentum_points;
+create policy "admins manage points" on public.momentum_points
+  for all using (public.is_momentum_admin()) with check (public.is_momentum_admin());
+
+create table if not exists public.momentum_points_rejects (
+  id bigint generated always as identity primary key,
+  user_id uuid not null, at timestamptz not null default now(),
+  kind text, item text, reason text not null
+);
+alter table public.momentum_points_rejects enable row level security;
+drop policy if exists "admins read rejects" on public.momentum_points_rejects;
+create policy "admins read rejects" on public.momentum_points_rejects for select using (public.is_momentum_admin());
+
+create table if not exists public.momentum_timers (
+  user_id uuid not null, task_id text not null, day date not null, started_at timestamptz not null default now(),
+  primary key (user_id, task_id, day)
+);
+alter table public.momentum_timers enable row level security;
+
+create table if not exists public.momentum_care_links (
+  token text primary key default replace(gen_random_uuid()::text, '-', ''),
+  user_id uuid not null unique, created_at timestamptz not null default now()
+);
+alter table public.momentum_care_links enable row level security;
+
+-- The rewards people can claim, and what each is worth (the app shows the same list)
+create table if not exists public.momentum_rewards (
+  id text primary key, name text not null, pts int not null, value_inr int not null, plus_only boolean not null default false
+);
+alter table public.momentum_rewards enable row level security;
+drop policy if exists "anyone reads rewards" on public.momentum_rewards;
+create policy "anyone reads rewards" on public.momentum_rewards for select using (true);
+drop policy if exists "admins manage rewards" on public.momentum_rewards;
+create policy "admins manage rewards" on public.momentum_rewards for all using (public.is_momentum_admin()) with check (public.is_momentum_admin());
+insert into public.momentum_rewards (id, name, pts, value_inr, plus_only) values
+  ('cash25', '₹25 cashback', 250, 25, true), ('cash50', '₹50 cashback', 480, 50, true), ('cash100', '₹100 cashback', 940, 100, true),
+  ('cafe', '20% off, up to ₹100', 150, 100, false), ('bowl', '₹75 off a healthy meal', 200, 75, false), ('thali', '₹60 off a lunch thali', 170, 60, false),
+  ('dine', '₹150 off a dinner for two', 400, 150, true), ('grocery', '₹50 off fresh groceries', 180, 50, false),
+  ('gym', 'Free gym day pass', 250, 150, false), ('movie', '₹100 off a movie ticket', 300, 100, true)
+on conflict (id) do update set name = excluded.name, pts = excluded.pts, value_inr = excluded.value_inr, plus_only = excluded.plus_only;
+
+-- Private photos for proof (pill strips, spot checks). Only the person and admins can see them.
+insert into storage.buckets (id, name, public) values ('momentum-proof', 'momentum-proof', false) on conflict (id) do nothing;
+drop policy if exists "people upload own proof" on storage.objects;
+create policy "people upload own proof" on storage.objects for insert to authenticated
+  with check (bucket_id = 'momentum-proof' and (storage.foldername(name))[1] = auth.uid()::text);
+drop policy if exists "people see own proof" on storage.objects;
+create policy "people see own proof" on storage.objects for select to authenticated
+  using (bucket_id = 'momentum-proof' and ((storage.foldername(name))[1] = auth.uid()::text or public.is_momentum_admin()));
+
+create or replace function public.momentum__reject(p_uid uuid, p_kind text, p_item text, p_reason text) returns jsonb
+language plpgsql security definer set search_path = public as $fn$
+begin
+  insert into public.momentum_points_rejects (user_id, kind, item, reason) values (p_uid, p_kind, p_item, p_reason);
+  return jsonb_build_object('ok', false, 'reason', p_reason);
+end $fn$;
+
+create or replace function public.momentum__bal(p_uid uuid) returns jsonb
+language plpgsql stable security definer set search_path = public as $fn$
+declare plan text; pct int; cap int; mstart timestamptz := date_trunc('month', now() at time zone 'Asia/Kolkata') at time zone 'Asia/Kolkata';
+begin
+  select coalesce(u.plan, 'basic') into plan from public.momentum_users u where u.id = p_uid;
+  select coalesce(s.payout_pct, 50) into pct from public.momentum_settings s where s.id = 1;
+  cap := floor((case when plan = 'plus' then 399 else 299 end) * coalesce(pct, 50) / 100.0);
+  return (select jsonb_build_object(
+    'balance', coalesce(sum(p.pts) filter (where p.status = 'ok'), 0),
+    'lifetime', coalesce(sum(p.pts) filter (where p.status = 'ok' and p.pts > 0 and p.kind <> 'opening'), 0),
+    'claimed_inr', coalesce(sum(p.value_inr) filter (where p.status = 'ok' and p.kind = 'redeem' and p.at >= mstart), 0),
+    'cap_inr', cap,
+    'held', coalesce(jsonb_agg(jsonb_build_object('ref', p.ref, 'label', p.label, 'pts', p.pts, 'day', p.day)) filter (where p.status = 'held' and p.at > now() - interval '48 hours'), '[]'::jsonb),
+    'proofless', coalesce(jsonb_agg(jsonb_build_object('ref', p.ref, 'label', p.label, 'more', (p.meta ->> 'full')::int - p.pts)) filter (where p.status = 'ok' and p.kind = 'dose' and p.verified is null and p.day >= (now() at time zone 'Asia/Kolkata')::date - 1), '[]'::jsonb))
+    from public.momentum_points p where p.user_id = p_uid);
+end $fn$;
+
+create or replace function public.momentum__proof_ok(p_uid uuid, p_path text) returns boolean
+language sql stable security definer set search_path = public, storage as $fn$
+  select p_path is not null and p_path like p_uid::text || '/%'
+    and exists (select 1 from storage.objects o where o.bucket_id = 'momentum-proof' and o.name = p_path)
+$fn$;
+
+create or replace function public.momentum_balance() returns jsonb
+language sql stable security definer set search_path = public as $fn$ select public.momentum__bal(auth.uid()) $fn$;
+
+create or replace function public.momentum_earn(p_kind text, p_id text, p_day date, p_proof text default null) returns jsonb
+language plpgsql security definer set search_path = public as $fn$
+declare
+  uid uuid := auth.uid(); today date := (now() at time zone 'Asia/Kolkata')::date;
+  d jsonb; plan text; mult numeric; st public.momentum_settings; t jsonb; m jsonb;
+  pts int := 0; status text := 'ok'; verified text; meta jsonb := '{}'::jsonb; label text := '';
+  r text := p_kind || ':' || coalesce(p_id, '') || ':' || p_day; earned int; n int; need int; started timestamptz; x float;
+  dup public.momentum_points;
+begin
+  if uid is null then return jsonb_build_object('ok', false, 'reason', 'Log in to earn verified points.'); end if;
+  if p_day is null or p_day < today - 1 or p_day > today + 1 then return public.momentum__reject(uid, p_kind, p_id, 'Only today and yesterday can earn points.'); end if;
+  select * into dup from public.momentum_points where user_id = uid and ref = r and status <> 'void';
+  if found then return jsonb_build_object('ok', true, 'pts', dup.pts, 'status', dup.status, 'ref', r, 'again', true) || public.momentum__bal(uid); end if;
+  select u.data, coalesce(u.plan, 'basic') into d, plan from public.momentum_users u where u.id = uid;
+  if d is null then return jsonb_build_object('ok', false, 'reason', 'Your account has not synced yet.', 'retry', true); end if;
+  mult := case when plan = 'plus' then 1.5 else 1 end;
+  select * into st from public.momentum_settings where id = 1;
+  select coalesce(sum(p.pts), 0) into earned from public.momentum_points p
+    where p.user_id = uid and p.day = p_day and p.kind in ('task', 'dose', 'scratch', 'gift') and p.status <> 'void';
+
+  if p_kind = 'task' then
+    select e into t from jsonb_array_elements(coalesce(d -> 'tasks', '[]'::jsonb)) e where e ->> 'id' = p_id limit 1;
+    if t is null then return jsonb_build_object('ok', false, 'reason', 'Your account has not synced yet.', 'retry', true); end if;
+    if not (t ->> 'repeat' = 'daily' or (t ->> 'repeat' = 'weekdays' and extract(isodow from p_day) between 1 and 5) or (t ->> 'repeat' = 'once' and t ->> 'date' = p_day::text)) then
+      return public.momentum__reject(uid, p_kind, p_id, 'That task isn''t on the schedule for that day.'); end if;
+    label := coalesce(t ->> 'title', 'Task');
+    select count(*) into n from public.momentum_points p where p.user_id = uid and p.day = p_day and p.kind = 'task' and p.status <> 'void' and p.pts > 0;
+    if n < 8 then pts := round((case t ->> 'size' when 'l' then 35 when 'm' then 20 else 10 end) * mult); end if;
+    if coalesce((t ->> 'timed')::int, 0) > 0 then
+      select tm.started_at into started from public.momentum_timers tm where tm.user_id = uid and tm.task_id = p_id and tm.day = p_day;
+      if started is null or now() - started < make_interval(secs => (t ->> 'timed')::int * 60 - 10) then
+        return public.momentum__reject(uid, p_kind, p_id, 'Finish the timer first.'); end if;
+      verified := 'timer';
+    elsif pts > 0 and random() * 100 < coalesce(st.spot_check_pct, 7) then status := 'held';
+    end if;
+  elsif p_kind = 'dose' then
+    select e into m from jsonb_array_elements(coalesce(d -> 'meds', '[]'::jsonb)) e where e ->> 'id' = split_part(p_id, '@', 1) limit 1;
+    if m is null then return jsonb_build_object('ok', false, 'reason', 'Your account has not synced yet.', 'retry', true); end if;
+    if coalesce((m ->> 'paused')::boolean, false) then return public.momentum__reject(uid, p_kind, p_id, 'That medicine is paused.'); end if;
+    if not coalesce(m -> 'times', '[]'::jsonb) ? split_part(p_id, '@', 2) then return public.momentum__reject(uid, p_kind, p_id, 'That isn''t a scheduled dose time.'); end if;
+    if coalesce(m ->> 'addedOn', '') >= p_day::text then return public.momentum__reject(uid, p_kind, p_id, 'A new medicine earns points from the next day.'); end if;
+    label := coalesce(m ->> 'name', 'Medicine') || ' (' || split_part(p_id, '@', 2) || ')';
+    meta := jsonb_build_object('full', round(10 * mult));
+    if public.momentum__proof_ok(uid, p_proof) then pts := round(10 * mult); verified := 'photo';
+    else pts := round(5 * mult); end if;
+  elsif p_kind = 'scratch' then
+    select count(*) into need from jsonb_array_elements(coalesce(d -> 'tasks', '[]'::jsonb)) e
+      where e ->> 'repeat' = 'daily' or (e ->> 'repeat' = 'weekdays' and extract(isodow from p_day) between 1 and 5) or (e ->> 'repeat' = 'once' and e ->> 'date' = p_day::text);
+    select count(*) into n from public.momentum_points p where p.user_id = uid and p.day = p_day and p.kind = 'task' and p.status <> 'void';
+    if least(need, 3) = 0 or n < least(need, 3) then return public.momentum__reject(uid, p_kind, p_id, 'Finish your daily goal first.'); end if;
+    x := random() * 100; label := 'Scratch card';
+    pts := case when x < 30 then 5 when x < 60 then 10 when x < 80 then 15 when x < 92 then 20 when x < 98 then 30 else 50 end;
+  elsif p_kind = 'gift' then
+    if coalesce(st.season, '') <> 'christmas' or (st.season_ends is not null and today > st.season_ends) then
+      return public.momentum__reject(uid, p_kind, p_id, 'There is no gift today.'); end if;
+    label := 'Christmas gift'; pts := (array[5, 10, 10, 15, 15, 20])[1 + floor(random() * 6)::int];
+  else
+    return public.momentum__reject(uid, p_kind, p_id, 'Unknown kind of points.');
+  end if;
+
+  pts := greatest(0, least(pts, coalesce(st.daily_max, 400) - earned));
+  insert into public.momentum_points (user_id, day, kind, ref, label, pts, status, proof, verified, meta)
+    values (uid, p_day, p_kind, r, label, pts, status, case when verified = 'photo' then p_proof end, verified, meta);
+  return jsonb_build_object('ok', true, 'pts', pts, 'status', status, 'verified', verified, 'ref', r) || public.momentum__bal(uid);
+end $fn$;
+
+-- Add a photo: confirms a spot check, or upgrades a dose to full points
+create or replace function public.momentum_prove(p_ref text, p_proof text) returns jsonb
+language plpgsql security definer set search_path = public as $fn$
+declare uid uuid := auth.uid(); row public.momentum_points;
+begin
+  if not public.momentum__proof_ok(uid, p_proof) then return public.momentum__reject(uid, 'proof', p_ref, 'The photo didn''t upload.'); end if;
+  select * into row from public.momentum_points where user_id = uid and ref = p_ref and status in ('ok', 'held') limit 1;
+  if not found then return jsonb_build_object('ok', false, 'reason', 'Nothing to prove.'); end if;
+  update public.momentum_points set status = 'ok', proof = p_proof, verified = 'photo',
+    pts = case when kind = 'dose' and meta ? 'full' then (meta ->> 'full')::int else pts end
+  where id = row.id;
+  return jsonb_build_object('ok', true) || public.momentum__bal(uid);
+end $fn$;
+
+create or replace function public.momentum_undo(p_ref text) returns jsonb
+language plpgsql security definer set search_path = public as $fn$
+declare uid uuid := auth.uid();
+begin
+  update public.momentum_points set status = 'void'
+    where user_id = uid and ref = p_ref and status <> 'void' and kind in ('task', 'dose') and day >= (now() at time zone 'Asia/Kolkata')::date - 1;
+  return jsonb_build_object('ok', true) || public.momentum__bal(uid);
+end $fn$;
+
+create or replace function public.momentum_timer_start(p_task text, p_day date) returns timestamptz
+language plpgsql security definer set search_path = public as $fn$
+declare t timestamptz;
+begin
+  if auth.uid() is null then return null; end if;
+  insert into public.momentum_timers (user_id, task_id, day) values (auth.uid(), p_task, p_day) on conflict do nothing;
+  select started_at into t from public.momentum_timers where user_id = auth.uid() and task_id = p_task and day = p_day;
+  return t;
+end $fn$;
+
+-- Spend points on in-app things (streak freezes, outfits). Can't go below zero.
+create or replace function public.momentum_spend(p_ref text, p_pts int, p_label text) returns jsonb
+language plpgsql security definer set search_path = public as $fn$
+declare uid uuid := auth.uid(); bal int;
+begin
+  if uid is null or p_pts is null or p_pts <= 0 or p_pts > 100000 then return jsonb_build_object('ok', false, 'reason', 'Not allowed.'); end if;
+  if exists (select 1 from public.momentum_points where user_id = uid and ref = p_ref and status <> 'void') then return jsonb_build_object('ok', true, 'again', true) || public.momentum__bal(uid); end if;
+  bal := (public.momentum__bal(uid) ->> 'balance')::int;
+  if bal < p_pts then return public.momentum__reject(uid, 'spend', p_ref, 'Not enough verified points.'); end if;
+  insert into public.momentum_points (user_id, day, kind, ref, label, pts) values (uid, (now() at time zone 'Asia/Kolkata')::date, 'spend', p_ref, left(coalesce(p_label, ''), 80), -p_pts);
+  return jsonb_build_object('ok', true) || public.momentum__bal(uid);
+end $fn$;
+
+-- Claim a reward: enough verified points, Plus-only rewards need Plus, and the monthly payout cap
+create or replace function public.momentum_redeem(p_reward text, p_ref text, p_upi text default null) returns jsonb
+language plpgsql security definer set search_path = public as $fn$
+declare uid uuid := auth.uid(); rw public.momentum_rewards; b jsonb; plan text;
+begin
+  if uid is null then return jsonb_build_object('ok', false, 'reason', 'Log in to claim rewards.'); end if;
+  select * into rw from public.momentum_rewards where id = p_reward;
+  if not found then return public.momentum__reject(uid, 'redeem', p_reward, 'Unknown reward.'); end if;
+  if exists (select 1 from public.momentum_points where user_id = uid and ref = p_ref and status <> 'void') then return jsonb_build_object('ok', true, 'again', true) || public.momentum__bal(uid); end if;
+  select coalesce(u.plan, 'basic') into plan from public.momentum_users u where u.id = uid;
+  if rw.plus_only and plan <> 'plus' then return public.momentum__reject(uid, 'redeem', p_reward, 'This reward is for Plus members.'); end if;
+  b := public.momentum__bal(uid);
+  if (b ->> 'balance')::int < rw.pts then return public.momentum__reject(uid, 'redeem', p_reward, 'Not enough verified points yet.'); end if;
+  if (b ->> 'claimed_inr')::numeric + rw.value_inr > (b ->> 'cap_inr')::numeric then
+    return public.momentum__reject(uid, 'redeem', p_reward, 'That would go over this month''s reward limit.'); end if;
+  insert into public.momentum_points (user_id, day, kind, ref, label, pts, value_inr, meta)
+    values (uid, (now() at time zone 'Asia/Kolkata')::date, 'redeem', p_ref, rw.name, -rw.pts, rw.value_inr, jsonb_build_object('reward', rw.id, 'upi', p_upi));
+  return jsonb_build_object('ok', true) || public.momentum__bal(uid);
+end $fn$;
+
+-- Caregiver confirmation link: the caregiver opens it and confirms doses (full points)
+create or replace function public.momentum_care_link() returns text
+language plpgsql security definer set search_path = public as $fn$
+declare t text;
+begin
+  if auth.uid() is null then return null; end if;
+  insert into public.momentum_care_links (user_id) values (auth.uid()) on conflict (user_id) do nothing;
+  select token into t from public.momentum_care_links where user_id = auth.uid();
+  return t;
+end $fn$;
+create or replace function public.momentum_care_view(p_token text) returns jsonb
+language plpgsql stable security definer set search_path = public as $fn$
+declare uid uuid; nm text;
+begin
+  select user_id into uid from public.momentum_care_links where token = p_token;
+  if uid is null then return null; end if;
+  select coalesce(nullif(u.name, ''), 'Your person') into nm from public.momentum_users u where u.id = uid;
+  return jsonb_build_object('name', nm, 'doses', coalesce((select jsonb_agg(jsonb_build_object('ref', p.ref, 'label', p.label, 'day', p.day, 'at', p.at, 'confirmed', p.verified is not null) order by p.at desc)
+    from public.momentum_points p where p.user_id = uid and p.kind = 'dose' and p.status = 'ok' and p.day >= (now() at time zone 'Asia/Kolkata')::date - 1), '[]'::jsonb));
+end $fn$;
+create or replace function public.momentum_care_confirm(p_token text, p_ref text) returns boolean
+language plpgsql security definer set search_path = public as $fn$
+declare uid uuid;
+begin
+  select user_id into uid from public.momentum_care_links where token = p_token;
+  if uid is null then return false; end if;
+  update public.momentum_points set verified = 'caregiver', pts = coalesce((meta ->> 'full')::int, pts),
+    meta = meta || jsonb_build_object('confirmed_at', now())
+  where user_id = uid and ref = p_ref and kind = 'dose' and status = 'ok' and verified is null;
+  return found;
+end $fn$;
+
+drop policy if exists "people delete own proof" on storage.objects;
+create policy "people delete own proof" on storage.objects for delete to authenticated
+  using (bucket_id = 'momentum-proof' and (storage.foldername(name))[1] = auth.uid()::text);
+-- "Delete my account data": everything except records of rewards that were paid
+create or replace function public.momentum_forget_me() returns void
+language plpgsql security definer set search_path = public as $fn$
+begin
+  if auth.uid() is null then return; end if;
+  delete from public.momentum_points where user_id = auth.uid() and kind <> 'redeem';
+  update public.momentum_points set proof = null, label = 'Reward', meta = jsonb_build_object('reward', meta ->> 'reward') where user_id = auth.uid();
+  delete from public.momentum_points_rejects where user_id = auth.uid();
+  delete from public.momentum_timers where user_id = auth.uid();
+  delete from public.momentum_care_links where user_id = auth.uid();
+end $fn$;
+grant execute on function public.momentum_forget_me() to authenticated;
+
+-- Opening balance for people who had points before verified points existed (once, at most 1,500)
+insert into public.momentum_points (user_id, day, kind, ref, label, pts)
+select u.id, (now() at time zone 'Asia/Kolkata')::date, 'opening', 'opening', 'Opening balance', least(greatest(u.points, 0), 1500)
+from public.momentum_users u
+where not exists (select 1 from public.momentum_points p where p.user_id = u.id);
+
+revoke all on function public.momentum__reject(uuid, text, text, text), public.momentum__bal(uuid), public.momentum__proof_ok(uuid, text) from public, anon, authenticated;
+grant select on public.momentum_points to authenticated;
+grant insert, update, delete on public.momentum_points to authenticated;
+grant select on public.momentum_points_rejects to authenticated;
+grant select on public.momentum_rewards to anon, authenticated;
+grant insert, update, delete on public.momentum_rewards to authenticated;
+grant execute on function public.momentum_balance(), public.momentum_earn(text, text, date, text), public.momentum_prove(text, text),
+  public.momentum_undo(text), public.momentum_timer_start(text, date), public.momentum_spend(text, int, text),
+  public.momentum_redeem(text, text, text), public.momentum_care_link() to authenticated;
+grant execute on function public.momentum_care_view(text), public.momentum_care_confirm(text, text) to anon, authenticated;
+grant update (payout_pct, daily_max, spot_check_pct) on public.momentum_settings to authenticated;
 
 -- Let signed-in users and the app reach these tables (row level security above still decides who sees what)
 grant select, insert on public.momentum_admin_log to authenticated;

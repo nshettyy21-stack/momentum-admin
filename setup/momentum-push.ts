@@ -109,6 +109,18 @@ async function run() {
   return { subs: subs.length, users: ids.length, sent, removed, announcements: news.length };
 }
 
+/** Proof photos are kept for 30 days, then deleted (checked once an hour). */
+async function cleanupProofs() {
+  if (new Date().getUTCMinutes() >= 5) return 0;
+  const before = new Date(Date.now() - 30 * 864e5).toISOString();
+  const rows = await db(`momentum_points?select=id,proof&proof=not.is.null&at=lt.${before}&limit=500`);
+  if (!rows.length) return 0;
+  const r = await fetch(`${URL_}/storage/v1/object/momentum-proof`, { method: "DELETE", headers: H, body: JSON.stringify({ prefixes: rows.map((x: any) => x.proof) }) });
+  if (!r.ok) throw new Error(`photo cleanup: ${r.status} ${await r.text()}`);
+  await db(`momentum_points?id=in.(${rows.map((x: any) => x.id).join(",")})`, { method: "PATCH", body: JSON.stringify({ proof: null }) });
+  return rows.length;
+}
+
 if (!Deno.env.get("MOMENTUM_NO_SERVE")) Deno.serve(async req => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   try {
@@ -118,7 +130,9 @@ if (!Deno.env.get("MOMENTUM_NO_SERVE")) Deno.serve(async req => {
     }
     const c = await config();
     if (req.headers.get("x-cron") !== c.cron_secret) return new Response("forbidden", { status: 403, headers: CORS });
-    return Response.json(await run(), { headers: CORS });
+    const out: Record<string, unknown> = await run();
+    try { out.photosDeleted = await cleanupProofs(); } catch (e) { out.photoCleanup = String((e as Error).message || e); }
+    return Response.json(out, { headers: CORS });
   } catch (e) {
     console.error(e);
     return Response.json({ error: String((e as Error).message || e) }, { status: 500, headers: CORS });
