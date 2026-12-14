@@ -705,6 +705,13 @@ drop policy if exists "admins manage announcements" on public.momentum_announcem
 create policy "admins manage announcements" on public.momentum_announcements
   for all using (public.is_momentum_admin()) with check (public.is_momentum_admin());
 
+-- Let signed-in users and the app reach these tables (row level security above still decides who sees what)
+grant select, insert on public.momentum_admin_log to authenticated;
+grant select, insert, update, delete on public.momentum_admin_notes to authenticated;
+grant select on public.momentum_announcements to anon, authenticated;
+grant insert, update, delete on public.momentum_announcements to authenticated;
+grant select, update, delete on public.momentum_users to authenticated;
+
 -- Make the API see the new tables straight away
 notify pgrst, 'reload schema';`;
 
