@@ -24,9 +24,11 @@
   };
   const SIZE = { s: 'Small', m: 'Medium', l: 'Big' };
 
-  let me = null, users = [], audit = [], timer = null, sortK = 'last_seen', sortDir = -1, filterPlan = 'all', query = '';
+  let me = null, users = [], audit = [], notes = {}, news = null, filterTag = '', timer = null, sortK = 'last_seen', sortDir = -1, filterPlan = 'all', query = '';
   let route = ['overview'], uTab = 'overview';
   const D = u => u.data || {};
+  function activeDay(d, k) { const l = (d.log || {})[k]; return !!(l && (l.rest || l.freeze || Object.values(l.tasks || {}).includes('done') || Object.values(l.doses || {}).includes('taken'))); }
+  function streakOf(d) { let i = activeDay(d, today()) ? 0 : 1, n = 0; while (n < 3660 && activeDay(d, daysAgo(i))) { n++; i++; } return n; }
   const nameOf = u => u.name || (D(u).avatar || {}).name || (u.email || '').split('@')[0] || '—';
 
   /* ---------------- auth ---------------- */
@@ -79,6 +81,11 @@
     hasRev = users.length === 0 || 'admin_rev' in users[0];
     const a = await sb.from('momentum_admin_log').select('*').order('at', { ascending: false }).limit(500);
     audit = a.error ? null : (a.data || []);
+    const n = await sb.from('momentum_admin_notes').select('*');
+    notes = {}; (n.error ? [] : n.data || []).forEach(r => { notes[r.user_id] = r; });
+    const an = await sb.from('momentum_announcements').select('*').order('at', { ascending: false });
+    news = an.error ? null : (an.data || []);
+    users.forEach(u => { u.streak = streakOf(D(u)); u.tags = (notes[u.id] || {}).tags || []; });
     $('n-users').textContent = users.length;
     if (!quiet) log(`loaded ${users.length} users${audit ? ', ' + audit.length + ' admin log entries' : ''}`, 'dim');
     if (!(quiet && document.querySelector('.modal-bg, .main textarea:focus, .main input:focus'))) render();
@@ -134,6 +141,9 @@
     'plan <email> basic|plus      change a user\'s plan',
     'activity | rewards | audit   open those pages',
     'stats                        totals in the terminal',
+    'tag <email> <tag>            add a tag (untag <email> <tag> removes it)',
+    'announce <message>           send a banner to everyone\'s app',
+    'insights | news              open those pages',
     'refresh                      reload data',
     'clear                        clear the terminal'
   ];
@@ -142,7 +152,10 @@
     if (e.key === 'ArrowUp' && hist.length) { hi = Math.max(0, hi - 1); e.target.value = hist[hi]; e.preventDefault(); }
     if (e.key === 'ArrowDown' && hist.length) { hi = Math.min(hist.length, hi + 1); e.target.value = hist[hi] || ''; e.preventDefault(); }
   });
-  document.addEventListener('keydown', e => { if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); $('cmd').focus(); } });
+  document.addEventListener('keydown', e => {
+    if ((e.key === 'k' || e.key === 'K') && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $('cmd').focus(); $('cmd').select(); return; }
+    if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); $('cmd').focus(); }
+  });
   $('cmd-form').addEventListener('submit', e => { e.preventDefault(); const v = $('cmd').value.trim(); if (!v) return; hist.push(v); hi = hist.length; $('cmd').value = ''; run(v); });
 
   function one(q) {
@@ -179,6 +192,19 @@
         await setPlan(u, p); break;
       }
       case 'activity': case 'rewards': case 'audit': case 'setup': case 'overview': location.hash = '#/' + cmd.toLowerCase(); break;
+      case 'tag': case 'untag': {
+        const u = args[0] && one(args[0]), tag = (args[1] || '').toLowerCase().replace(/[^a-z0-9-]/g, '');
+        if (!u) break;
+        if (!tag) { log('usage: ' + cmd + ' <email> <tag>', 'err'); break; }
+        const cur = (notes[u.id] || {}).tags || [];
+        await saveNote(u, { tags: cmd === 'tag' ? [...new Set(cur.concat(tag))] : cur.filter(t => t !== tag) }); break;
+      }
+      case 'announce': {
+        const body = args.join(' ').trim();
+        if (!body) { log('usage: announce <message>', 'err'); break; }
+        await sendNews({ title: 'News from MOMENTUM', body, audience: 'all' }); break;
+      }
+      case 'insights': case 'news': location.hash = '#/' + cmd.toLowerCase(); break;
       case 'stats': { const t = totals(); Object.entries(t).forEach(([k, v]) => log(k.padEnd(22) + v)); break; }
       default: log('unknown command: ' + cmd + '  (type help)', 'err');
     }
@@ -195,6 +221,24 @@
   }
   function setPlan(u, p) {
     return saveUser(u, d => { d.plan = Object.assign({}, d.plan || {}, { id: p, since: today() }); }, 'plan', { from: (D(u).plan || {}).id || 'basic', to: p });
+  }
+
+  async function saveNote(u, patch) {
+    const row = Object.assign({ user_id: u.id, tags: [], note: '' }, notes[u.id] || {}, patch, { updated_at: new Date().toISOString(), updated_by: me.email });
+    delete row.id;
+    const { error } = await sb.from('momentum_admin_notes').upsert(row, { onConflict: 'user_id' });
+    if (error) { log('note not saved: ' + error.message, 'err'); toast('Could not save. Run the Setup SQL first.', true); return false; }
+    notes[u.id] = row; u.tags = row.tags;
+    log(`note · ${u.email} · tags: ${row.tags.join(', ') || '—'}`, 'ok'); toast('Saved.'); render();
+    return true;
+  }
+  async function sendNews(a) {
+    const row = Object.assign({ active: true, by: me.email }, a);
+    const { error } = await sb.from('momentum_announcements').insert(row);
+    if (error) { log('announcement not sent: ' + error.message, 'err'); toast('Could not send. Run the Setup SQL first.', true); return false; }
+    await sb.from('momentum_admin_log').insert({ admin_email: me.email, user_id: null, user_email: '(everyone)', action: 'announce', detail: { title: a.title, audience: a.audience } });
+    log('announcement sent to ' + a.audience + ': ' + a.body, 'ok'); toast('Announcement is live. Users see it next time they open the app.');
+    await load(true); return true;
   }
 
   /* ---------------- modal + toast ---------------- */
@@ -231,7 +275,7 @@
   window.addEventListener('hashchange', go);
   function render() {
     if (!me) return;
-    const v = { overview, users: usersPage, user: userPage, activity, rewards, medicines, audit: auditPage, setup: setupPage }[route[0]] || overview;
+    const v = { overview, insights, news: newsPage, users: usersPage, user: userPage, activity, rewards, medicines, audit: auditPage, setup: setupPage }[route[0]] || overview;
     v();
   }
 
@@ -277,17 +321,19 @@
 
   function usersPage() {
     const q = query.toLowerCase();
-    let list = users.filter(u => (filterPlan === 'all' || (u.plan || 'basic') === filterPlan) && (!q || (u.email || '').toLowerCase().includes(q) || nameOf(u).toLowerCase().includes(q)));
+    let list = users.filter(u => (filterPlan === 'all' || (u.plan || 'basic') === filterPlan) && (!filterTag || (u.tags || []).includes(filterTag)) && (!q || (u.email || '').toLowerCase().includes(q) || nameOf(u).toLowerCase().includes(q)));
     list = list.slice().sort((a, b) => { const x = a[sortK], y = b[sortK]; return (x > y ? 1 : x < y ? -1 : 0) * sortDir; });
     const col = (k, l) => `<th data-sort="${k}" aria-sort="${sortK === k ? (sortDir > 0 ? 'ascending' : 'descending') : 'none'}">${l}${sortK === k ? (sortDir > 0 ? ' ↑' : ' ↓') : ''}</th>`;
     $('main').innerHTML = `<div class="crumbs">~/users</div><h1>Users</h1>
       <section class="card" style="margin-top:12px"><div class="card-head"><h2>${list.length} of ${users.length}</h2>
         <div class="toolbar"><input type="search" id="uq" placeholder="Search name or email" value="${esc(query)}" aria-label="Search users">
         <select id="uplan" aria-label="Plan"><option value="all">All plans</option><option value="basic">Basic</option><option value="plus">Plus</option></select>
+        <select id="utag" aria-label="Tag"><option value="">All tags</option>${[...new Set(users.flatMap(u => u.tags || []))].sort().map(t => `<option value="${esc(t)}">#${esc(t)}</option>`).join('')}</select>
         <button class="btn" id="csv" type="button">Export CSV</button></div></div>
-        <div class="table-wrap"><table><thead><tr>${col('name', 'Name')}${col('email', 'Email')}${col('plan', 'Plan')}${col('points', 'Points')}${col('lifetime', 'Lifetime')}${col('tasks_count', 'Tasks')}${col('meds_count', 'Meds')}${col('done_today', 'Done today')}${col('last_seen', 'Last seen')}${col('created_at', 'Joined')}</tr></thead>
-        <tbody>${list.map(u => `<tr class="click" data-id="${esc(u.id)}" tabindex="0"><td><b>${esc(nameOf(u))}</b></td><td class="mono small">${esc(u.email)}</td><td><span class="pill ${u.plan === 'plus' ? 'plus' : ''}">${esc(u.plan || 'basic')}</span></td><td class="num">${(u.points | 0).toLocaleString('en-IN')}</td><td class="num dim">${(u.lifetime | 0).toLocaleString('en-IN')}</td><td class="num">${u.tasks_count | 0}</td><td class="num">${u.meds_count | 0}</td><td class="num">${u.done_today | 0} · ${u.doses_today | 0}💊</td><td class="small">${ago(u.last_seen)}</td><td class="small dim">${fmtDate(u.created_at)}</td></tr>`).join('') || `<tr><td colspan="10" class="empty">No users${q ? ' match "' + esc(query) + '"' : ' yet'}.</td></tr>`}</tbody></table></div></section>`;
-    $('uplan').value = filterPlan;
+        <div class="table-wrap"><table><thead><tr>${col('name', 'Name')}${col('email', 'Email')}${col('plan', 'Plan')}${col('points', 'Points')}${col('lifetime', 'Lifetime')}${col('tasks_count', 'Tasks')}${col('meds_count', 'Meds')}${col('streak', 'Streak')}${col('done_today', 'Done today')}${col('last_seen', 'Last seen')}${col('created_at', 'Joined')}</tr></thead>
+        <tbody>${list.map(u => `<tr class="click" data-id="${esc(u.id)}" tabindex="0"><td><b>${esc(nameOf(u))}</b>${(u.tags || []).map(t => ` <span class="pill tag">#${esc(t)}</span>`).join('')}</td><td class="mono small">${esc(u.email)}</td><td><span class="pill ${u.plan === 'plus' ? 'plus' : ''}">${esc(u.plan || 'basic')}</span></td><td class="num">${(u.points | 0).toLocaleString('en-IN')}</td><td class="num dim">${(u.lifetime | 0).toLocaleString('en-IN')}</td><td class="num">${u.tasks_count | 0}</td><td class="num">${u.meds_count | 0}</td><td class="num">${u.streak ? '🔥' + u.streak : '—'}</td><td class="num">${u.done_today | 0} · ${u.doses_today | 0}💊</td><td class="small">${ago(u.last_seen)}</td><td class="small dim">${fmtDate(u.created_at)}</td></tr>`).join('') || `<tr><td colspan="11" class="empty">No users${q ? ' match "' + esc(query) + '"' : ' yet'}.</td></tr>`}</tbody></table></div></section>`;
+    $('uplan').value = filterPlan; $('utag').value = filterTag;
+    $('utag').addEventListener('change', e => { filterTag = e.target.value; usersPage(); });
     $('uq').addEventListener('input', e => { query = e.target.value; const pos = e.target.selectionStart; usersPage(); const i = $('uq'); i.focus(); i.setSelectionRange(pos, pos); });
     $('uplan').addEventListener('change', e => { filterPlan = e.target.value; usersPage(); });
     document.querySelectorAll('th[data-sort]').forEach(th => th.addEventListener('click', () => { const k = th.dataset.sort; if (sortK === k) sortDir *= -1; else { sortK = k; sortDir = -1; } usersPage(); }));
@@ -302,7 +348,7 @@
   }
 
   /* ---- one user ---- */
-  const U_TABS = [['overview', 'Overview'], ['points', 'Points history'], ['tasks', 'Tasks'], ['meds', 'Medicines'], ['log', 'Daily log'], ['rewards', 'Rewards'], ['wardrobe', 'Wardrobe'], ['settings', 'Settings & caregiver'], ['admin', 'Admin changes'], ['raw', 'Raw data']];
+  const U_TABS = [['overview', 'Overview'], ['timeline', 'Timeline'], ['notes', 'Notes & tags'], ['points', 'Points history'], ['tasks', 'Tasks'], ['meds', 'Medicines'], ['log', 'Daily log'], ['rewards', 'Rewards'], ['wardrobe', 'Wardrobe'], ['settings', 'Settings & caregiver'], ['admin', 'Admin changes'], ['raw', 'Raw data']];
   function userPage() {
     const u = findUser(route[1]);
     if (!u) { $('main').innerHTML = `<div class="crumbs"><a href="#/users">~/users</a>/?</div><p class="empty">User not found. They may have deleted their account.</p>`; return; }
@@ -310,14 +356,14 @@
     const d = D(u), plan = (d.plan || {}).id || u.plan || 'basic';
     $('main').innerHTML = `<div class="crumbs"><a href="#/users">~/users</a>/${esc(u.email)}</div>
       <div class="u-head"><div class="ini">${esc(nameOf(u).charAt(0).toUpperCase())}</div>
-        <div><h1>${esc(nameOf(u))} <span class="pill ${plan === 'plus' ? 'plus' : ''}">${esc(plan)}</span></h1><div class="mono small muted">${esc(u.email)} · id ${esc(u.id.slice(0, 8))}… · joined ${fmtDate(u.created_at)} · seen ${ago(u.last_seen)}</div></div>
+        <div><h1>${esc(nameOf(u))} <span class="pill ${plan === 'plus' ? 'plus' : ''}">${esc(plan)}</span></h1><div class="tags-row">${(u.tags || []).map(t => `<span class="pill tag">#${esc(t)}</span>`).join(' ')}${u.streak ? ` <span class="pill">🔥 ${u.streak}-day streak</span>` : ''}</div><div class="mono small muted">${esc(u.email)} · id ${esc(u.id.slice(0, 8))}… · joined ${fmtDate(u.created_at)} · seen ${ago(u.last_seen)}</div></div>
         <div class="acts"><button class="btn" data-act="points" type="button">± Points</button><button class="btn" data-act="plan" type="button">Change plan</button><button class="btn" data-act="profile" type="button">Edit profile</button><button class="btn btn-danger" data-act="delete" type="button">Delete data</button></div></div>
       <div class="kv"><div><span>Points</span><b>${(d.points | 0).toLocaleString('en-IN')}</b><span>${inr(d.points)}</span></div><div><span>Lifetime</span><b>${(d.lifetime | 0).toLocaleString('en-IN')}</b></div><div><span>Tasks</span><b>${(d.tasks || []).length}</b></div><div><span>Medicines</span><b>${(d.meds || []).length}</b></div><div><span>Adherence 7d</span><b>${adherence(d, 7)}</b></div><div><span>Active days 30d</span><b>${activeDays(d, 30)}</b></div></div>
       <div class="tabs" role="tablist">${U_TABS.map(([k, l]) => `<button class="tab" role="tab" type="button" data-tab="${k}" aria-selected="${uTab === k}">${l}</button>`).join('')}</div>
       <div id="u-body"></div>`;
     document.querySelectorAll('.tab').forEach(b => b.addEventListener('click', () => { uTab = b.dataset.tab; history.replaceState(null, '', '#/user/' + u.id + '/' + uTab); userPage(); }));
     document.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => userAction(u, b.dataset.act)));
-    ({ overview: uOverview, points: uPoints, tasks: uTasks, meds: uMeds, log: uLog, rewards: uRewards, wardrobe: uWardrobe, settings: uSettings, admin: uAdmin, raw: uRaw }[uTab] || uOverview)(u, $('u-body'));
+    ({ overview: uOverview, timeline: uTimeline, notes: uNotes, points: uPoints, tasks: uTasks, meds: uMeds, log: uLog, rewards: uRewards, wardrobe: uWardrobe, settings: uSettings, admin: uAdmin, raw: uRaw }[uTab] || uOverview)(u, $('u-body'));
   }
   function adherence(d, n) {
     let t = 0, ok = 0;
@@ -344,6 +390,37 @@
       }, 'Delete');
   }
 
+  function uTimeline(u, el) {
+    const d = D(u), ev = [];
+    if (u.created_at) ev.push({ at: new Date(u.created_at).getTime(), icon: '✨', text: 'Signed up' });
+    (d.history || []).forEach(h => ev.push({ at: h.at, icon: h.kind === 'redeem' ? '🎁' : h.kind === 'spend' ? '🛍️' : h.kind === 'admin' ? '🛠️' : h.kind === 'undo' ? '↩️' : '⭐', text: h.label, pts: h.pts }));
+    (d.redemptions || []).forEach(r => ev.push({ at: r.at, icon: '🎟️', text: 'Claimed ' + (r.title || r.rewardId) + (r.code ? ' · ' + r.code : '') }));
+    Object.entries(d.log || {}).forEach(([k, l]) => {
+      const at = new Date(k + 'T21:00:00').getTime();
+      if (l.rest) ev.push({ at, icon: '🛋️', text: 'Rest day' });
+      if (l.freeze) ev.push({ at, icon: '❄️', text: 'Streak freeze used' });
+      Object.entries(l.doses || {}).forEach(([key, v]) => { if (/skip/.test(v)) ev.push({ at: at - 1, icon: '💊', text: 'Skipped ' + key.split('@')[1] + ' dose (' + v.replace('skipped:', '') + ')', bad: true }); });
+      if (l.scratch && l.scratch.done) ev.push({ at: at - 2, icon: '🎟️', text: 'Daily goal met, scratch card +' + l.scratch.pts });
+    });
+    Object.entries((d.habits || {}).badges || {}).forEach(([id, k]) => ev.push({ at: new Date(k + 'T20:00:00').getTime(), icon: '🏅', text: 'Badge: ' + id }));
+    (audit || []).filter(a => a.user_id === u.id).forEach(a => ev.push({ at: new Date(a.at).getTime(), icon: '🛡️', text: 'Admin ' + a.action + ' by ' + a.admin_email, admin: true }));
+    ev.sort((a, b) => b.at - a.at);
+    el.innerHTML = `<section class="card"><div class="card-head"><h2>Timeline (${ev.length} events)</h2></div>${ev.length ? `<ol class="timeline">${ev.slice(0, 400).map(e => `<li class="${e.bad ? 'bad' : ''}${e.admin ? ' adm' : ''}"><span class="t-ic" aria-hidden="true">${e.icon}</span><div><div>${esc(e.text)}${e.pts ? ` <span class="num ${e.pts > 0 ? 'pos' : 'neg'}">${e.pts > 0 ? '+' : ''}${e.pts}</span>` : ''}</div><div class="dim small mono">${fmtTime(e.at)}</div></div></li>`).join('')}</ol>` : '<p class="empty">Nothing yet.</p>'}</section>`;
+  }
+  function uNotes(u, el) {
+    const n = notes[u.id] || { tags: [], note: '' };
+    const SUGGEST = ['vip', 'needs-help', 'tester', 'caregiver', 'churn-risk', 'feedback'];
+    el.innerHTML = `<section class="card"><div class="card-head"><h2>Notes & tags</h2><span class="dim small">Only admins see these.</span></div>
+      <label>Tags<div class="toolbar" id="tag-box">${(n.tags || []).map(t => `<button class="pill tag" type="button" data-rm="${esc(t)}" title="Remove">#${esc(t)} ✕</button>`).join('')}<input id="tag-in" placeholder="add tag + Enter" style="max-width:160px"></div></label>
+      <div class="toolbar small" style="margin:6px 0 12px">${SUGGEST.filter(t => !(n.tags || []).includes(t)).map(t => `<button class="btn btn-sm" type="button" data-add="${t}">+ ${t}</button>`).join('')}</div>
+      <label>Private note<textarea id="note-in" rows="6" maxlength="4000" placeholder="e.g. Called on 12 Dec, prefers Hindi, wants a refill reminder at 9 pm">${esc(n.note || '')}</textarea></label>
+      <div class="toolbar" style="margin-top:10px"><button class="btn btn-primary" id="note-save" type="button">Save note</button><span class="dim small">${n.updated_at ? 'Last saved ' + fmtTime(n.updated_at) + ' by ' + esc(n.updated_by || '') : ''}</span></div></section>`;
+    const tags = () => (notes[u.id] || {}).tags || [];
+    el.querySelectorAll('[data-rm]').forEach(b => b.addEventListener('click', () => saveNote(u, { tags: tags().filter(t => t !== b.dataset.rm) })));
+    el.querySelectorAll('[data-add]').forEach(b => b.addEventListener('click', () => saveNote(u, { tags: [...new Set(tags().concat(b.dataset.add))] })));
+    $('tag-in').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); const t = e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''); if (t) saveNote(u, { tags: [...new Set(tags().concat(t))] }); } });
+    $('note-save').addEventListener('click', () => saveNote(u, { note: $('note-in').value }));
+  }
   function uOverview(u, el) {
     const d = D(u), days = Array.from({ length: 28 }, (_, i) => daysAgo(27 - i));
     const heat = days.map(k => {
@@ -485,6 +562,66 @@
       <section class="card" style="margin-top:12px">${rows.length ? `<div class="table-wrap"><table><thead><tr><th>User</th><th>Medicines</th><th>7 days</th><th>30 days</th><th>Caregiver</th></tr></thead><tbody>${rows.map(r => `<tr class="click" data-id="${esc(r.u.id)}"><td><b>${esc(nameOf(r.u))}</b> <span class="dim small">${esc(r.u.email)}</span></td><td class="num">${r.meds}</td><td class="num ${parseInt(r.a7, 10) < 70 ? 'neg' : 'pos'}">${r.a7}</td><td class="num">${r.a30}</td><td>${esc(r.cg || '—')}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">No users with medicines yet.</p>'}</section>`;
     bindRows();
   }
+  function insights() {
+    const signed = users.length, setup = users.filter(u => D(u).onboarded).length;
+    const firstTask = users.filter(u => Object.values(D(u).log || {}).some(l => Object.values(l.tasks || {}).includes('done'))).length;
+    const week = users.filter(u => { for (let i = 0; i < 7; i++) if (activeDay(D(u), daysAgo(i))) return true; return false; }).length;
+    const plus = users.filter(u => u.plan === 'plus').length;
+    const steps = [['Signed up', signed], ['Finished setup', setup], ['Did a first task', firstTask], ['Active in the last 7 days', week], ['On Plus', plus]];
+    const funnel = steps.map(([l, n], i) => `<div class="fn-row"><span>${l}</span><div class="fn-bar"><i style="width:${signed ? n / signed * 100 : 0}%"></i></div><b class="num">${n}</b><span class="dim small num">${signed ? Math.round(n / signed * 100) : 0}%${i ? ' · ' + (steps[i - 1][1] ? Math.round(n / steps[i - 1][1] * 100) : 0) + '% of previous' : ''}</span></div>`).join('');
+    // weekly cohorts: users grouped by sign-up week, % active in each following week
+    const wk = d => { const x = new Date(d); x.setHours(0, 0, 0, 0); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x; };
+    const cohorts = {};
+    users.forEach(u => { if (!u.created_at) return; const k = dayKey(wk(u.created_at)); (cohorts[k] = cohorts[k] || []).push(u); });
+    const keys = Object.keys(cohorts).sort().slice(-8);
+    const cell = (p, n) => n === null ? '<td class="dim">·</td>' : `<td class="num" style="background:rgba(182,238,85,${0.08 + p * 0.6});color:${p > 0.55 ? '#13220A' : ''}">${Math.round(p * 100)}%</td>`;
+    const rows = keys.map(k => {
+      const list = cohorts[k], start = new Date(k + 'T00:00:00');
+      const cells = [0, 1, 2, 3, 4].map(w => {
+        const from = new Date(start); from.setDate(from.getDate() + w * 7);
+        if (from > new Date()) return cell(0, null);
+        const n = list.filter(u => { for (let i = 0; i < 7; i++) { const d = new Date(from); d.setDate(d.getDate() + i); if (activeDay(D(u), dayKey(d))) return true; } return false; }).length;
+        return cell(n / list.length, n);
+      }).join('');
+      return `<tr><td class="mono">${esc(k)}</td><td class="num">${list.length}</td>${cells}</tr>`;
+    }).join('');
+    // daily active users, 30 days
+    const days = Array.from({ length: 30 }, (_, i) => daysAgo(29 - i));
+    const dau = days.map(k => users.filter(u => activeDay(D(u), k)).length), mx = Math.max(1, ...dau), W = 700, Hh = 140, bw = W / 30;
+    const bars = dau.map((n, i) => `<rect x="${i * bw + 2}" y="${Hh - n / mx * (Hh - 10)}" width="${bw - 4}" height="${n / mx * (Hh - 10)}" rx="2" fill="#B6EE55"><title>${days[i]}: ${n} active</title></rect>`).join('');
+    const dauToday = dau[29], mau = users.filter(u => { for (let i = 0; i < 30; i++) if (activeDay(D(u), daysAgo(i))) return true; return false; }).length;
+    const streaks = users.slice().sort((a, b) => (b.streak | 0) - (a.streak | 0)).slice(0, 8);
+    $('main').innerHTML = `<div class="crumbs">~/insights</div><h1>Insights</h1><p class="muted">Where people drop off, whether they come back, and who's on a roll. "Active" means at least one task done or dose taken that day.</p>
+      <div class="stats"><div class="stat"><b>${dauToday}</b><span>Active today (DAU)</span></div><div class="stat"><b>${week}</b><span>Active this week (WAU)</span></div><div class="stat"><b>${mau}</b><span>Active this month (MAU)</span></div><div class="stat"><b>${mau ? Math.round(dauToday / mau * 100) : 0}%</b><span>Stickiness (DAU / MAU)</span></div></div>
+      <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(340px,1fr))">
+        <section class="card"><div class="card-head"><h2>Funnel</h2></div><div class="funnel">${funnel}</div></section>
+        <section class="card"><div class="card-head"><h2>Daily active users, 30 days</h2></div><svg class="chart" viewBox="0 0 ${W} ${Hh}" preserveAspectRatio="none" role="img" aria-label="Daily active users for the last 30 days">${bars}</svg></section>
+        <section class="card"><div class="card-head"><h2>Weekly retention</h2><span class="dim small">by sign-up week</span></div>${keys.length ? `<div class="table-wrap"><table class="cohort"><thead><tr><th>Week of</th><th>Users</th><th>Wk 0</th><th>Wk 1</th><th>Wk 2</th><th>Wk 3</th><th>Wk 4</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="empty">No sign-ups yet.</p>'}</section>
+        <section class="card"><div class="card-head"><h2>Longest streaks</h2></div>${streaks.filter(u => u.streak).length ? `<div class="table-wrap"><table><tbody>${streaks.filter(u => u.streak).map((u, i) => `<tr class="click" data-id="${esc(u.id)}"><td class="dim num">${i + 1}</td><td><b>${esc(nameOf(u))}</b></td><td class="num">🔥 ${u.streak}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">No active streaks.</p>'}</section>
+      </div>`;
+    bindRows();
+  }
+  function newsPage() {
+    if (news === null) { $('main').innerHTML = `<div class="crumbs">~/news</div><h1>Announcements</h1><p class="empty">The announcements table isn't set up yet. See <a href="#/setup">Setup</a>.</p>`; return; }
+    $('main').innerHTML = `<div class="crumbs">~/news</div><h1>Announcements</h1><p class="muted">Send a banner to the Today screen of everyone's app (or only Basic or Plus). People can dismiss it.</p>
+      <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(320px,1fr));margin-top:12px">
+        <form class="card" id="news-form"><div class="card-head"><h2>New announcement</h2></div>
+          <div class="grid" style="gap:10px"><label>Title<input name="title" maxlength="60" required placeholder="e.g. New: streak freezes ❄️"></label>
+          <label>Message<textarea name="body" rows="3" maxlength="240" required placeholder="Keep it short and friendly."></textarea></label>
+          <label>Who sees it<select name="aud"><option value="all">Everyone</option><option value="basic">Basic members</option><option value="plus">Plus members</option></select></label>
+          <div class="toolbar"><button class="btn btn-primary" type="submit">Send</button><span class="dim small">Users see it next time they open the app.</span></div></div></form>
+        <section class="card"><div class="card-head"><h2>Sent (${news.length})</h2></div>${news.length ? `<div class="table-wrap"><table><thead><tr><th>When</th><th>Announcement</th><th>To</th><th>Status</th><th></th></tr></thead><tbody>${news.map(a => `<tr><td class="small">${fmtTime(a.at)}</td><td class="wrap"><b>${esc(a.title)}</b><div class="small muted">${esc(a.body)}</div></td><td><span class="pill">${esc(a.audience || 'all')}</span></td><td>${a.active ? '<span class="pill ok">live</span>' : '<span class="pill">ended</span>'}</td><td>${a.active ? `<button class="btn btn-sm" data-end="${esc(a.id)}" type="button">End</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">Nothing sent yet.</p>'}</section></div>`;
+    $('news-form').addEventListener('submit', async e => {
+      e.preventDefault(); const f = e.target, title = f.title.value.trim(), body = f.body.value.trim();
+      if (!title || !body) return toast('Add a title and a message.', true);
+      if (await sendNews({ title, body, audience: f.aud.value })) newsPage();
+    });
+    document.querySelectorAll('[data-end]').forEach(b => b.addEventListener('click', async () => {
+      const { error } = await sb.from('momentum_announcements').update({ active: false }).eq('id', isNaN(+b.dataset.end) ? b.dataset.end : +b.dataset.end);
+      if (error) return toast(error.message, true);
+      log('announcement ended', 'ok'); await load(true); newsPage();
+    }));
+  }
   function auditTable(list) {
     if (audit === null) return '<p class="empty">The admin log table isn\'t set up yet. See <a href="#/setup">Setup</a>.</p>';
     if (!list.length) return '<p class="empty">No admin changes yet.</p>';
@@ -499,13 +636,14 @@
       <section class="card" style="margin-top:12px"><div class="card-head"><h2>Status</h2></div><table><tbody>
         <tr><td>Read all users</td><td><span class="pill ok">working</span></td></tr>
         <tr><td>Editing users (admin_rev column)</td><td>${hasRev ? '<span class="pill ok">ready</span>' : '<span class="pill bad">run the SQL below</span>'}</td></tr>
-        <tr><td>Admin log table</td><td>${audit !== null ? '<span class="pill ok">ready</span>' : '<span class="pill bad">run the SQL below</span>'}</td></tr></tbody></table></section>
+        <tr><td>Admin log table</td><td>${audit !== null ? '<span class="pill ok">ready</span>' : '<span class="pill bad">run the SQL below</span>'}</td></tr>
+        <tr><td>Announcements table</td><td>${news !== null ? '<span class="pill ok">ready</span>' : '<span class="pill bad">run the SQL below</span>'}</td></tr></tbody></table></section>
       <section class="card" style="margin-top:14px"><div class="card-head"><h2>One-time SQL</h2><button class="btn btn-sm" id="copy-sql" type="button">Copy</button></div>
         <p class="muted">Open Supabase → SQL Editor → New query, paste this, and click Run. It lets admins edit users and records every change. Safe to run more than once.</p>
         <pre class="code" id="sql">${esc(SQL)}</pre></section>`;
     $('copy-sql').addEventListener('click', () => { navigator.clipboard.writeText(SQL).then(() => toast('SQL copied.')); });
   }
-  const SQL = `-- MOMENTUM admin: editing + admin log (run once in Supabase SQL Editor)
+  const SQL = `-- MOMENTUM admin: editing, admin log, notes & tags, announcements (run once in Supabase SQL Editor)
 alter table public.momentum_users add column if not exists admin_rev integer not null default 0;
 
 drop policy if exists "admins can update users" on public.momentum_users;
@@ -533,7 +671,38 @@ create policy "admins read admin log" on public.momentum_admin_log
 
 drop policy if exists "admins write admin log" on public.momentum_admin_log;
 create policy "admins write admin log" on public.momentum_admin_log
-  for insert with check (public.is_momentum_admin());`;
+  for insert with check (public.is_momentum_admin());
+
+-- Private notes and tags per user (admins only)
+create table if not exists public.momentum_admin_notes (
+  user_id uuid primary key,
+  tags text[] not null default '{}',
+  note text not null default '',
+  updated_at timestamptz not null default now(),
+  updated_by text
+);
+alter table public.momentum_admin_notes enable row level security;
+drop policy if exists "admins manage notes" on public.momentum_admin_notes;
+create policy "admins manage notes" on public.momentum_admin_notes
+  for all using (public.is_momentum_admin()) with check (public.is_momentum_admin());
+
+-- Announcements shown as a banner in the app (everyone can read; admins write)
+create table if not exists public.momentum_announcements (
+  id bigint generated always as identity primary key,
+  at timestamptz not null default now(),
+  title text not null,
+  body text not null,
+  audience text not null default 'all',
+  active boolean not null default true,
+  by text
+);
+alter table public.momentum_announcements enable row level security;
+drop policy if exists "anyone reads announcements" on public.momentum_announcements;
+create policy "anyone reads announcements" on public.momentum_announcements
+  for select using (true);
+drop policy if exists "admins manage announcements" on public.momentum_announcements;
+create policy "admins manage announcements" on public.momentum_announcements
+  for all using (public.is_momentum_admin()) with check (public.is_momentum_admin());`;
 
   boot();
 })();

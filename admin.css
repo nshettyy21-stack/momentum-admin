@@ -124,3 +124,20 @@ pre.code { background: #070A06; border: 1px solid var(--line); border-radius: 8p
   .top { flex-wrap: wrap; }
   .cmd { order: 5; flex-basis: 100%; max-width: none; }
 }
+.pill.tag { color: var(--calm); border-color: rgba(138,155,255,.4); cursor: default; background: none; }
+button.pill.tag { cursor: pointer; }
+.tags-row { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 2px; }
+.timeline { list-style: none; margin: 0; padding: 0; display: grid; }
+.timeline li { display: flex; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); }
+.timeline li:first-child { border-top: 0; }
+.timeline li.bad .t-ic { background: rgba(255,107,111,.15); }
+.timeline li.adm .t-ic { background: rgba(255,177,92,.15); }
+.t-ic { width: 30px; height: 30px; flex: none; border-radius: 8px; background: var(--panel-2); display: grid; place-items: center; }
+.funnel { display: grid; gap: 10px; }
+.fn-row { display: grid; grid-template-columns: 160px 1fr 40px; gap: 4px 10px; align-items: center; }
+.fn-row > .dim { grid-column: 2 / -1; }
+.fn-bar { height: 12px; background: var(--panel-2); border-radius: 99px; overflow: hidden; }
+.fn-bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--lime-dim), var(--lime)); border-radius: 99px; }
+table.cohort td { text-align: center; } table.cohort td:first-child { text-align: left; }
+textarea { width: 100%; resize: vertical; }
+@media (max-width: 560px) { .fn-row { grid-template-columns: 1fr 40px; } .fn-row .fn-bar { grid-column: 1 / -1; grid-row: 2; } }

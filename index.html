@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="app-build" content="3cfc0eaa2d28">
+<meta name="app-build" content="a1797258422">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>MOMENTUM Admin</title>
 <meta name="robots" content="noindex, nofollow">
@@ -32,7 +32,7 @@
 <div class="shell" id="app" hidden>
   <header class="top">
     <div class="brand"><svg class="mark"><use href="#momo"/></svg><b>MOMENTUM</b><span>admin</span></div>
-    <form class="cmd" id="cmd-form" autocomplete="off"><span aria-hidden="true">&gt;</span><label class="sr" for="cmd" hidden>Command</label><input id="cmd" placeholder="Type a command, e.g. open naam   (help for all)" spellcheck="false" aria-label="Command"></form>
+    <form class="cmd" id="cmd-form" autocomplete="off"><span aria-hidden="true">&gt;</span><label class="sr" for="cmd" hidden>Command</label><input id="cmd" placeholder="Type a command, e.g. open naam   (help · Ctrl+K)" spellcheck="false" aria-label="Command"></form>
     <span class="live" title="Live: refreshes every 30 seconds"></span>
     <span class="who" id="who"></span>
     <button class="btn" id="refresh" type="button">Refresh</button>
@@ -40,10 +40,12 @@
   </header>
   <nav class="side" aria-label="Sections">
     <a class="nav" href="#/overview">Overview</a>
+    <a class="nav" href="#/insights">Insights</a>
     <a class="nav" href="#/users">Users<span class="k" id="n-users"></span></a>
     <a class="nav" href="#/activity">Activity</a>
     <a class="nav" href="#/rewards">Rewards claimed</a>
     <a class="nav" href="#/medicines">Medicine adherence</a>
+    <a class="nav" href="#/news">Announcements</a>
     <div class="sep"></div>
     <a class="nav" href="#/audit">Admin log</a>
     <a class="nav" href="#/setup">Setup</a>
@@ -84,7 +86,7 @@
     try {
       const r = await fetch(location.pathname + '?build=' + Date.now(), { cache: 'no-store' });
       if (r.ok) {
-        const m = (await r.text()).match(/<meta name="app-build" content="([^"]+)"/);
+        const m = (await r.text()).match(/<meta name="app-build" content="a1797258422"]+)"/);
         if (m && m[1] !== mine) {
           if (navigator.serviceWorker) { try { const reg = await navigator.serviceWorker.getRegistration(); if (reg) await reg.update(); } catch (e) { /* ignore */ } }
           if (document.hidden || !busy()) location.reload(); else offer();
