@@ -86,7 +86,7 @@
     try {
       const r = await fetch(location.pathname + '?build=' + Date.now(), { cache: 'no-store' });
       if (r.ok) {
-        const m = (await r.text()).match(/<meta name="app-build" content="a1797258422"]+)"/);
+        const m = (await r.text()).match(/<meta name="app-build" content="([^"]+)"/);
         if (m && m[1] !== mine) {
           if (navigator.serviceWorker) { try { const reg = await navigator.serviceWorker.getRegistration(); if (reg) await reg.update(); } catch (e) { /* ignore */ } }
           if (document.hidden || !busy()) location.reload(); else offer();
