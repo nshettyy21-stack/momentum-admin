@@ -22,9 +22,14 @@ Admin console for the MOMENTUM app: https://nshettyy21-stack.github.io/momentum-
 - **Announcements:** send a banner to everyone's app, or only Basic or Plus members, and end it when it is no longer needed.
 - **Phone notifications:** Setup has step-by-step instructions and a **Copy function code** button for the `momentum-push` Supabase function (`setup/momentum-push.ts`), plus how many phones have notifications on.
 - **Test users:** Setup → **Add 10 test users** creates realistic pretend people (marked TEST, @example.com, can't log in) so every page has something to show. **Remove test users** deletes only them. You can also hide them from every page.
+- **Support:** a live inbox of tickets people open in the app (Account → Help & support):
+  - a badge and sound for new messages, and optional desktop alerts
+  - quick replies, "mark solved", and who handled or solved each ticket
+- **Admin team:** add people as **Admin** (full access) or **Support agent** (Support inbox only), change roles, pause or remove them. The database enforces the roles through row-level security. For each person the page shows tickets solved, replies, changes to users, logins and last active, plus a team activity feed. Logins, role changes and solved tickets go into the admin log.
+- **Settings:** switch the app's Christmas event on or off for everyone, with an end date and snowfall, a preview link, and a one-tap Christmas greeting (banner plus phones).
 - **Admin log:** every change, with who made it, when, the user and the details.
 - **Terminal:** type `help` in the command bar, e.g. `open priya`, `points priya@x.com +100 bonus`, `plan priya@x.com plus`, `stats`, `tag priya@x.com vip`, `announce New feature today!`. Press **Ctrl+K** or **/** to jump to the command bar.
 
-**One-time setup for editing:** open **Setup** in the console, copy the SQL, and run it in Supabase → SQL Editor. Viewing works without it. If you ran an earlier version of the SQL, run it again: it adds the notes and announcements tables and is safe to re-run.
+**One-time setup for editing:** open **Setup** in the console, copy the SQL, and run it in Supabase → SQL Editor. Viewing works without it. If you ran an earlier version of the SQL, run it again. It adds the support, admin team and settings tables, and is safe to re-run.
 
-Admin access is controlled in Supabase by `is_momentum_admin()`.
+Admin access is controlled in Supabase by `is_momentum_admin()`. Whoever it allowed before the team SQL stays the built-in owner (`momentum_is_owner()`), and the Admin team list adds more people. `momentum_my_role()` returns `admin`, `support` or nothing.
