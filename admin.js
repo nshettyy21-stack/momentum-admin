@@ -1204,6 +1204,8 @@ create table if not exists public.momentum_tickets (
 alter table public.momentum_tickets add column if not exists claimed_by text;
 alter table public.momentum_tickets add column if not exists solved_by text;
 alter table public.momentum_tickets add column if not exists solved_at timestamptz;
+alter table public.momentum_tickets add column if not exists rating smallint check (rating in (-1, 1));
+alter table public.momentum_tickets add column if not exists rated_at timestamptz;
 alter table public.momentum_tickets enable row level security;
 drop policy if exists "people manage own tickets" on public.momentum_tickets;
 create policy "people manage own tickets" on public.momentum_tickets

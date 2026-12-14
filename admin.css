@@ -158,7 +158,7 @@ textarea { width: 100%; resize: vertical; }
 .quick { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 16px; border-top: 1px solid var(--line); }
 .reply { display: flex; gap: 8px; padding: 0 16px 12px; align-items: flex-end; }
 .reply textarea { flex: 1; resize: vertical; min-height: 60px; }
-#live { padding: 0 16px 12px; margin: 0; color: var(--lime-dim); }
+#live { color: var(--lime-dim); }
 .dot-new { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--warn); box-shadow: 0 0 0 3px rgba(255,177,92,.2); }
 #n-support.hot { color: var(--accent-ink); background: var(--warn); border-radius: 999px; padding: 0 7px; font-weight: 800; }
 .card.season.on { border-color: rgba(255,107,111,.45); background: linear-gradient(135deg, rgba(200,30,40,.12), rgba(30,140,70,.12)); }
@@ -179,3 +179,17 @@ body.role-support .side .nav:not([data-staff]), body.role-support .side .sep, bo
 .proofs .ph { aspect-ratio: 4 / 3; display: grid; place-items: center; background: #000; }
 .proofs img { width: 100%; height: 100%; object-fit: cover; }
 .proofs figcaption { padding: 8px 10px; display: grid; gap: 6px; }
+
+/* support: solved banner, grouped quick replies */
+.solved-banner { display: flex; gap: 16px; align-items: flex-start; margin: 6px 0 16px; padding: 22px 24px; border-radius: 16px; background: rgba(182,238,85,.10); border: 1.5px solid rgba(182,238,85,.45); font-size: 16px; }
+.solved-banner .sb-ic { font-size: 34px; line-height: 1; }
+.solved-banner b { font-size: 19px; }
+.solved-banner p { margin: 6px 0 0; color: var(--ink-2); }
+.solved-banner p b { font-size: inherit; color: var(--lime); }
+.quick-groups { display: grid; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--line); }
+.qg { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.qg-h { width: 72px; font-size: 11px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-3); }
+.btn-intro { border-color: rgba(138,155,255,.55); color: var(--calm); }
+.btn-bye { border-color: rgba(182,238,85,.55); color: var(--lime); }
+.sup-foot { padding: 0 16px 12px; margin: 0; }
+.sup-foot #live { color: var(--lime-dim); }
