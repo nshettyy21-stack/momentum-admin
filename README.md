@@ -25,6 +25,17 @@ Admin console for the MOMENTUM app: https://nshettyy21-stack.github.io/momentum-
 - **Support:** a live inbox of tickets people open in the app (Account → Help & support):
   - a badge and sound for new messages, and optional desktop alerts
   - quick replies, "mark solved", and who handled or solved each ticket
+- **Roles:** build your own roles. Each of 8 areas is set to No access, View or Edit: support tickets, users, health data, points & rewards, announcements, app settings, admin team, and admin log.
+  - The database enforces every role.
+  - Nobody can grant more than they have, change their own access, or change an owner.
+  - People who can only *view* users see masked emails and phone numbers. **Reveal** shows them and is logged.
+  - Without health access, medicines and doses are hidden.
+- **Approvals (two-person rule):** these need a second person to approve, on the **Approvals** page (with a badge):
+  - point changes over 1,000
+  - deleting someone's data
+  - marking payouts as paid
+
+  Nobody can approve their own request. Owners can act directly.
 - **Admin team:** add people as **Admin** (full access) or **Support agent** (Support inbox only), change roles, pause or remove them. The database enforces the roles through row-level security. For each person the page shows tickets solved, replies, changes to users, logins and last active, plus a team activity feed. Logins, role changes and solved tickets go into the admin log.
 - **Settings:** switch the app's Christmas event on or off for everyone, with an end date and snowfall, a preview link, and a one-tap Christmas greeting (banner plus phones).
 - **Points safety:** money in and out this month, red flags for each person, photo proof (remove points if a photo doesn't show it), the payouts to send (only server-checked claims appear here) and blocked attempts. Admin point changes also go into the verified ledger.
