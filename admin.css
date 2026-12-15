@@ -218,3 +218,6 @@ table.roles th.c, table.roles td.c { text-align: center; }
 .fp-emoji { font-size: 24px; }
 /* "Priya is typing…" under the conversation */
 .sup-typing { margin: 0; padding: 0 16px 10px; color: var(--lime-dim); font-size: 13px; font-weight: 600; }
+/* screenshots people attach in support chats */
+.msg .shot { display: block; margin: 4px 0 6px; }
+.msg .shot img { display: block; max-width: 320px; max-height: 280px; border-radius: 8px; border: 1px solid var(--line, #2a3a24); background: #111; min-height: 60px; min-width: 80px; object-fit: cover; }

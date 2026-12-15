@@ -1,6 +1,8 @@
 // MOMENTUM phone notifications (Supabase Edge Function "momentum-push").
 // Runs every 5 minutes (scheduled by the Setup SQL). It sends:
-//   - medicine dose reminders at their time (neutral wording: name, dose, note)
+//   - medicine dose reminders at their time (neutral wording: name, dose, note), with a "✓ Taken" button
+//   - refill reminders at 10:00 when a medicine has 3 days of pills or less
+//   - the weekly report on Sunday at 19:00
 //   - task reminders at their time (skipped on rest days)
 //   - an 8 pm "keep your streak" nudge if nothing was done today
 //   - announcements an admin marked "also send to phones"
@@ -47,17 +49,32 @@ export function localNow(tz: string, now = new Date()) {
 const toMins = (hm: string) => { const [h, m] = hm.split(":").map(Number); return h * 60 + m; };
 // deno-lint-ignore no-explicit-any
 export function dueReminders(data: any, tz: string, now = new Date(), windowMins = 15) {
-  const out: { key: string; title: string; body: string; tag: string }[] = [];
+  const out: { key: string; title: string; body: string; tag: string; url?: string; actions?: { action: string; title: string; url: string }[] }[] = [];
   if (!data || (data.settings && data.settings.reminders === false)) return out;
   const t = localNow(tz, now), log = (data.log || {})[t.day] || {};
   const inWindow = (hm: string) => { const d = t.mins - toMins(hm); return d >= 0 && d < windowMins; };
   (data.meds || []).filter((m: any) => !m.paused).forEach((m: any) => (m.times || []).forEach((time: string) => {
     const key = m.id + "@" + time;
-    if (inWindow(time) && !(log.doses || {})[key]) out.push({ key: "dose:" + key, tag: "dose-" + key, title: `${m.name} · ${time}`, body: [m.dose, m.note].filter(Boolean).join(", ") || "Scheduled dose" });
+    if (inWindow(time) && !(log.doses || {})[key]) out.push({ key: "dose:" + key, tag: "dose-" + key, title: `${m.name} · ${time}`, body: [m.dose, m.note].filter(Boolean).join(", ") || "Scheduled dose",
+      // "✓ Taken" right on the notification: opens the app straight to logging this dose
+      actions: [{ action: "taken", title: "✓ Taken", url: "./index.html#quick=dose:" + encodeURIComponent(key) }] });
   }));
   if (!log.rest) (data.tasks || []).filter((x: any) => x.time && (x.repeat === "daily" || (x.repeat === "weekdays" && t.wd >= 1 && t.wd <= 5) || (x.repeat === "once" && x.date === t.day))).forEach((x: any) => {
     if (inWindow(x.time) && !(log.tasks || {})[x.id]) out.push({ key: "task:" + x.id, tag: "task-" + x.id, title: x.title, body: x.tiny ? `Too much right now? ${x.tiny}.` : "One small step is enough." });
   });
+  // refills: once a day at 10:00 when a medicine with a pill count has 3 days or less left
+  if (inWindow("10:00")) (data.meds || []).filter((m: any) => !m.paused && typeof m.stock === "number").forEach((m: any) => {
+    const left = Math.floor(m.stock / Math.max(1, (m.times || []).length));
+    if (left <= 3) out.push({ key: "refill:" + m.id, tag: "refill-" + m.id, url: "./index.html#refill=" + encodeURIComponent(m.id),
+      title: left === 0 ? `Refill needed: ${m.name}` : `Refill soon: ${m.name}`,
+      body: left === 0 ? "You've run out. Tap after you refill to update your pill count." : `About ${left} day${left === 1 ? "" : "s"} left. Tap after you refill to update your pill count.` });
+  });
+  // the weekly report: Sunday at 19:00
+  if (t.wd === 0 && inWindow("19:00") && !(data.settings && data.settings.weeklyReport === false)) {
+    const w = weekSummary(data, t.day, t.mins);
+    if (w.sched || w.tasks) out.push({ key: "week", tag: "week", url: "./index.html#week", title: "Your week with MOMENTUM 📊",
+      body: [w.sched ? `${w.taken} of ${w.sched} doses` : "", `${w.tasks} task${w.tasks === 1 ? "" : "s"}`, `${w.active}/7 active days`].filter(Boolean).join(" · ") + ". Tap to see your week." });
+  }
   const active = (k: string) => { const l = (data.log || {})[k]; return !!(l && (l.rest || l.freeze || Object.values(l.tasks || {}).includes("done") || Object.values(l.doses || {}).includes("taken"))); };
   if (inWindow("20:00") && !active(t.day)) {
     let n = 0; const d = new Date(t.day + "T12:00:00Z");
@@ -65,6 +82,25 @@ export function dueReminders(data: any, tz: string, now = new Date(), windowMins
     if (n >= 2) out.push({ key: "streak", tag: "streak", title: `Keep your ${n}-day streak 🔥`, body: "One small task or one dose logged is enough for today." });
   }
   return out;
+}
+
+/** The last 7 days ending on `day` (today only counts doses whose time has passed). */
+// deno-lint-ignore no-explicit-any
+export function weekSummary(data: any, day: string, mins = 24 * 60) {
+  let sched = 0, taken = 0, tasks = 0, active = 0;
+  const d0 = new Date(day + "T12:00:00Z");
+  for (let i = 6; i >= 0; i--) {
+    const d = new Date(d0); d.setUTCDate(d.getUTCDate() - i); const k = d.toISOString().slice(0, 10);
+    const log = (data.log || {})[k] || {};
+    (data.meds || []).filter((m: any) => !m.paused && !(m.addedOn && m.addedOn > k)).forEach((m: any) => (m.times || []).forEach((tm: string) => {
+      if (i === 0 && toMins(tm) > mins) return;
+      sched++; if ((log.doses || {})[m.id + "@" + tm] === "taken") taken++;
+    }));
+    const n = Object.values(log.tasks || {}).filter(v => v === "done").length;
+    tasks += n;
+    if (n || log.rest || Object.values(log.doses || {}).includes("taken")) active++;
+  }
+  return { sched, taken, tasks, active };
 }
 
 // ---------- runner ----------
@@ -97,7 +133,7 @@ async function run() {
       for (const r of due.filter(r => !have.has(r.key))) {
         // record first, so a slow run never sends the same reminder twice
         try { await db("momentum_push_sent", { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ user_id: uid, day, key: r.key }) }); } catch { continue; }
-        for (const s of mine) await send(s, { title: r.title, body: r.body, tag: r.tag, url: "./index.html#today" });
+        for (const s of mine) await send(s, { title: r.title, body: r.body, tag: r.tag, url: r.url || "./index.html#today", actions: r.actions });
       }
     }
     for (const a of news) {
@@ -179,6 +215,18 @@ async function cleanupProofs() {
   return rows.length;
 }
 
+/** Support chat screenshots are kept for 90 days, then deleted (checked once an hour). */
+async function cleanupSupportShots() {
+  if (new Date().getUTCMinutes() >= 5) return 0;
+  const before = new Date(Date.now() - 90 * 864e5).toISOString();
+  const rows = await db(`momentum_ticket_msgs?select=id,attachment&attachment=not.is.null&at=lt.${before}&limit=500`);
+  if (!rows.length) return 0;
+  const r = await fetch(`${URL_}/storage/v1/object/momentum-support`, { method: "DELETE", headers: H, body: JSON.stringify({ prefixes: rows.map((x: any) => x.attachment) }) });
+  if (!r.ok) throw new Error(`screenshot cleanup: ${r.status} ${await r.text()}`);
+  await db(`momentum_ticket_msgs?id=in.(${rows.map((x: any) => x.id).join(",")})`, { method: "PATCH", body: JSON.stringify({ attachment: null }) });
+  return rows.length;
+}
+
 if (!Deno.env.get("MOMENTUM_NO_SERVE")) Deno.serve(async req => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   try {
@@ -204,6 +252,7 @@ if (!Deno.env.get("MOMENTUM_NO_SERVE")) Deno.serve(async req => {
     const out: Record<string, unknown> = await run();
     try { out.supportSent = await supportPush(); } catch (e) { out.supportError = String((e as Error).message || e); }
     try { out.photosDeleted = await cleanupProofs(); } catch (e) { out.photoCleanup = String((e as Error).message || e); }
+    try { out.screenshotsDeleted = await cleanupSupportShots(); } catch (e) { out.screenshotCleanup = String((e as Error).message || e); }
     return Response.json(out, { headers: CORS });
   } catch (e) {
     console.error(e);

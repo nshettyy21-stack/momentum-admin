@@ -29,6 +29,8 @@ Admin console for the MOMENTUM app: https://nshettyy21-stack.github.io/momentum-
   - **Export JSON** on a ticket, or for the whole (filtered) inbox: tickets, every message and the support history, for your records; each export is logged
   - replying sends the person a phone notification straight away; if it can't, the terminal says why
   - "Priya is typing…" while they write, and desktop alerts for new messages even when the console tab is in the background (allow 🔔 Desktop alerts once)
+- **Offers & invites:** publish limited-time offers (what they get, partner, points, ₹ value, how many, start and end date, Plus only) that show at the top of everyone's Rewards page with a countdown, and end them early. Shows how many are left and how many were claimed. Below it, every invite: who invited whom, the code, and whether the bonus was paid (or how many active days the friend has so far). Needs Points & rewards: View to see, Edit to publish.
+- **Support screenshots:** pictures people attach in a chat show in the ticket (private links that last an hour) and are included by path in Export JSON.
 - **Roles:** build your own roles. Each of 8 areas is set to No access, View or Edit: support tickets, users, health data, points & rewards, announcements, app settings, admin team, and admin log.
   - The database enforces every role.
   - Nobody can grant more than they have, change their own access, or change an owner.

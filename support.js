@@ -72,7 +72,7 @@
       ['Thanks, looking into it', 'Thanks for writing in! I\'m looking into this now.'],
       ['Sorry about this', 'Sorry about the trouble. Let me check what happened.']]],
     ['Ask', [
-      ['Screenshot?', 'Could you send a screenshot of what you see?'],
+      ['Screenshot?', 'Could you send a screenshot of what you see? Tap 📎 next to the message box.'],
       ['Which phone?', 'Which phone and browser are you using?'],
       ['Since when?', 'When did this start happening?'],
       ['Try reopening', 'Could you close the app, open it again, and check?']]],
@@ -207,7 +207,13 @@
     if (fresh.length !== msgs.length) {
       const grewFromUser = msgs.length && fresh.length > msgs.length && !fresh[fresh.length - 1].from_admin;
       msgs = fresh;
-      th.innerHTML = msgs.map(m => `<div class="msg ${m.from_admin ? 'me' : 'them'}"><span class="who">${m.from_admin ? ((m.author || '') === C.me().email ? 'You' : C.esc(m.author || 'Support')) + ' · seen as MOMENTUM support' : C.esc(cur.name || cur.email)}</span><p>${C.esc(m.body).replace(/\n/g, '<br>')}</p><span class="small dim">${C.fmtTime(m.at)}</span></div>`).join('') || '<p class="empty">No messages yet.</p>';
+      th.innerHTML = msgs.map(m => `<div class="msg ${m.from_admin ? 'me' : 'them'}"><span class="who">${m.from_admin ? ((m.author || '') === C.me().email ? 'You' : C.esc(m.author || 'Support')) + ' · seen as MOMENTUM support' : C.esc(cur.name || cur.email)}</span>${m.attachment ? `<a class="shot" target="_blank" rel="noopener" data-shot="${C.esc(m.attachment)}"><img alt="Screenshot from ${C.esc(cur.name || cur.email)}"></a>` : ''}<p>${C.esc(m.body).replace(/\n/g, '<br>')}</p><span class="small dim">${C.fmtTime(m.at)}</span></div>`).join('') || '<p class="empty">No messages yet.</p>';
+      // screenshots are private: show them with a link that works for an hour
+      th.querySelectorAll('a[data-shot]').forEach(async a => {
+        const { data } = await C.sb.storage.from('momentum-support').createSignedUrl(a.dataset.shot, 3600);
+        if (data && data.signedUrl) { a.href = data.signedUrl; a.querySelector('img').src = data.signedUrl; }
+        else a.replaceWith(Object.assign(document.createElement('span'), { className: 'small dim', textContent: '(screenshot no longer available)' }));
+      });
       th.scrollTop = th.scrollHeight;
       if (grewFromUser) { beep(); desktopAlert(`💬 ${cur.name || cur.email}`, fresh[fresh.length - 1].body.slice(0, 120), cur.id); typingUntil = 0; }
     }
