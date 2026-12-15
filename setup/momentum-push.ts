@@ -9,7 +9,7 @@
 // It makes its own VAPID keys on first run, so there are no secrets to paste.
 // GET  ?key  -> the public VAPID key the app needs to subscribe
 // POST       -> run the reminder check (only with the scheduler's secret header)
-// POST {"kind":"support"} with a support person's login -> send support-reply notifications now
+// POST {"kind":"support"} with a login -> send due support-reply notifications now (the console asks after a reply)
 // POST {"kind":"test"} with anyone's login -> a test notification to that person's own phones
 import webpush from "npm:web-push@3.6.7";
 
@@ -82,7 +82,7 @@ async function run() {
     if (s.dead) return;
     try { await webpush.sendNotification(s.sub, JSON.stringify(msg), { TTL: 3600 }); sent++; }
     catch (e: any) {
-      if (e.statusCode === 404 || e.statusCode === 410) { s.dead = true; await db(`momentum_push_subs?endpoint=eq.${encodeURIComponent(s.endpoint)}`, { method: "DELETE" }); removed++; }
+      if (e.statusCode === 403 || e.statusCode === 404 || e.statusCode === 410) { s.dead = true; await db(`momentum_push_subs?endpoint=eq.${encodeURIComponent(s.endpoint)}`, { method: "DELETE" }); removed++; }
       else console.error("push failed", e.statusCode, e.body || e.message);
     }
   };
@@ -139,7 +139,7 @@ async function supportPush() {
     const body = text.length > 110 ? text.slice(0, 108) + "…" : text;
     for (const s of subs) {
       try { await webpush.sendNotification(s.sub, JSON.stringify({ title: "💬 MOMENTUM support replied", body, tag: "support-" + t.id, url: "./index.html#chat=" + t.id }), { TTL: 86400 }); sent++; }
-      catch (e: any) { if (e.statusCode === 404 || e.statusCode === 410) await db(`momentum_push_subs?endpoint=eq.${encodeURIComponent(s.endpoint)}`, { method: "DELETE" }); }
+      catch (e: any) { if (e.statusCode === 403 || e.statusCode === 404 || e.statusCode === 410) await db(`momentum_push_subs?endpoint=eq.${encodeURIComponent(s.endpoint)}`, { method: "DELETE" }); }
     }
     // remember it, so the next run doesn't send the same reply again
     await db(`momentum_tickets?id=eq.${t.id}`, { method: "PATCH", body: JSON.stringify({ user_pushed_at: new Date().toISOString() }) });
@@ -163,18 +163,10 @@ async function testPush(uid: string) {
   let sent = 0;
   for (const s of subs) {
     try { await webpush.sendNotification(s.sub, JSON.stringify({ title: "🔔 MOMENTUM test", body: "Notifications work on this phone. You'll hear from us here.", tag: "test", url: "./index.html#settings" }), { TTL: 600 }); sent++; }
-    catch (e: any) { if (e.statusCode === 404 || e.statusCode === 410) await db(`momentum_push_subs?endpoint=eq.${encodeURIComponent(s.endpoint)}`, { method: "DELETE" }); }
+    catch (e: any) { if (e.statusCode === 403 || e.statusCode === 404 || e.statusCode === 410) await db(`momentum_push_subs?endpoint=eq.${encodeURIComponent(s.endpoint)}`, { method: "DELETE" }); }
   }
   return { phones: subs.length, sent };
 }
-/** Is the caller signed in as MOMENTUM support staff? (their own login, checked by the database) */
-async function isStaff(req: Request) {
-  const auth = req.headers.get("authorization") || "";
-  if (!/^Bearer\s+\S+/.test(auth) || auth.includes(KEY)) return false;
-  const r = await fetch(`${URL_}/rest/v1/rpc/is_momentum_staff`, { method: "POST", headers: { apikey: KEY, Authorization: auth, "Content-Type": "application/json" }, body: "{}" });
-  return r.ok && (await r.json()) === true;
-}
-
 /** Proof photos are kept for 30 days, then deleted (checked once an hour). */
 async function cleanupProofs() {
   if (new Date().getUTCMinutes() >= 5) return 0;
@@ -202,8 +194,10 @@ if (!Deno.env.get("MOMENTUM_NO_SERVE")) Deno.serve(async req => {
       return Response.json(await testPush(uid), { headers: CORS });
     }
     if (kind === "support" && req.headers.get("x-cron") !== c.cron_secret) {
-      // the admin console asks for this right after a reply, so the person hears about it straight away
-      if (!(await isStaff(req))) return new Response("forbidden", { status: 403, headers: CORS });
+      // the admin console asks for this right after a reply, so the person hears about it straight away.
+      // Any signed-in caller may ask: it only sends replies that are really due (unread, not sent before),
+      // always to the ticket owner's own phones, so asking early changes nothing else.
+      if (!(await callerId(req))) return new Response("sign in first", { status: 403, headers: CORS });
       return Response.json({ supportSent: await supportPush() }, { headers: CORS });
     }
     if (req.headers.get("x-cron") !== c.cron_secret) return new Response("forbidden", { status: 403, headers: CORS });

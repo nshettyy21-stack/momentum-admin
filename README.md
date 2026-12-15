@@ -27,7 +27,8 @@ Admin console for the MOMENTUM app: https://nshettyy21-stack.github.io/momentum-
   - quick replies, "mark solved", and who handled or solved each ticket
   - solved chats are closed for good: read only, and the database refuses new messages or reopening; the person starts a new chat instead
   - **Export JSON** on a ticket, or for the whole (filtered) inbox: tickets, every message and the support history, for your records; each export is logged
-  - replying sends the person a phone notification straight away
+  - replying sends the person a phone notification straight away; if it can't, the terminal says why
+  - "Priya is typing…" while they write, and desktop alerts for new messages even when the console tab is in the background (allow 🔔 Desktop alerts once)
 - **Roles:** build your own roles. Each of 8 areas is set to No access, View or Edit: support tickets, users, health data, points & rewards, announcements, app settings, admin team, and admin log.
   - The database enforces every role.
   - Nobody can grant more than they have, change their own access, or change an owner.

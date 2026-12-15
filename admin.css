@@ -216,3 +216,5 @@ table.roles th.c, table.roles td.c { text-align: center; }
 .fest-pick { display: grid; justify-items: start; gap: 2px; text-align: left; padding: 10px 12px; border-radius: 12px; border: 1.5px solid var(--line); background: var(--panel-2); color: var(--ink); font: inherit; cursor: pointer; }
 .fest-pick.on { border-color: var(--lime); box-shadow: inset 0 0 0 1px var(--lime); }
 .fp-emoji { font-size: 24px; }
+/* "Priya is typing…" under the conversation */
+.sup-typing { margin: 0; padding: 0 16px 10px; color: var(--lime-dim); font-size: 13px; font-weight: 600; }

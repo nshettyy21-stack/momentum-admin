@@ -1453,6 +1453,43 @@ grant execute on function public.is_momentum_staff() to authenticated;
 grant select on public.momentum_tickets, public.momentum_ticket_msgs to service_role;
 grant update (user_pushed_at) on public.momentum_tickets to service_role;
 grant execute on function public.is_momentum_staff() to service_role;
+-- Ticket times come from the database clock, not each phone's or PC's (a clock a minute off made a
+-- reply look already read, so no notification went out). Also: who is typing right now.
+alter table public.momentum_tickets add column if not exists user_typing_at timestamptz;
+alter table public.momentum_tickets add column if not exists admin_typing_at timestamptz;
+create or replace function public.momentum_ticket_times() returns trigger
+language plpgsql set search_path = public as $fn$
+begin
+  if tg_op = 'INSERT' then
+    new.created_at := now(); new.updated_at := now();
+    if new.user_seen_at is not null then new.user_seen_at := now(); end if;
+    if new.admin_seen_at is not null then new.admin_seen_at := now(); end if;
+    return new;
+  end if;
+  if new.updated_at is distinct from old.updated_at then new.updated_at := now(); end if;
+  if new.user_seen_at is distinct from old.user_seen_at and new.user_seen_at is not null then new.user_seen_at := now(); end if;
+  if new.admin_seen_at is distinct from old.admin_seen_at and new.admin_seen_at is not null then new.admin_seen_at := now(); end if;
+  if new.user_pushed_at is distinct from old.user_pushed_at and new.user_pushed_at is not null then new.user_pushed_at := now(); end if;
+  if new.solved_at is distinct from old.solved_at and new.solved_at is not null then new.solved_at := now(); end if;
+  if new.user_typing_at is distinct from old.user_typing_at and new.user_typing_at is not null then new.user_typing_at := now(); end if;
+  if new.admin_typing_at is distinct from old.admin_typing_at and new.admin_typing_at is not null then new.admin_typing_at := now(); end if;
+  return new;
+end $fn$;
+drop trigger if exists momentum_ticket_times on public.momentum_tickets;
+create trigger momentum_ticket_times before insert or update on public.momentum_tickets for each row execute function public.momentum_ticket_times();
+-- a new message always moves its ticket to the top and says who wrote last, even if the app's own update fails
+create or replace function public.momentum_msg_bumps_ticket() returns trigger
+language plpgsql security definer set search_path = public as $fn$
+begin
+  update public.momentum_tickets set updated_at = now(), last_from = case when new.from_admin then 'admin' else 'user' end,
+    user_typing_at = case when new.from_admin then user_typing_at else null end,
+    admin_typing_at = case when new.from_admin then null else admin_typing_at end
+  where id = new.ticket_id;
+  return new;
+end $fn$;
+revoke all on function public.momentum_msg_bumps_ticket() from public, anon, authenticated;
+drop trigger if exists momentum_msg_bumps_ticket on public.momentum_ticket_msgs;
+create trigger momentum_msg_bumps_ticket after insert on public.momentum_ticket_msgs for each row execute function public.momentum_msg_bumps_ticket();
 
 -- Verified points --------------------------------------------------------------
 -- The database, not the phone, decides points. Every point has a row here with a reason.
@@ -2051,6 +2088,18 @@ grant select on public.momentum_announcements to anon, authenticated;
 grant insert, update, delete on public.momentum_announcements to authenticated;
 grant select, update, delete on public.momentum_users to authenticated;
 grant select, insert, update, delete on public.momentum_push_subs to authenticated;
+-- A phone that was connected under another account moves to whoever is signed in on it now
+-- (only the phone itself knows its endpoint, so nobody can take someone else's).
+create or replace function public.momentum_claim_phone(p_endpoint text, p_sub jsonb, p_tz text) returns void
+language plpgsql security definer set search_path = public as $fn$
+begin
+  if auth.uid() is null then raise exception 'Log in first.'; end if;
+  if p_endpoint is null or p_endpoint !~ '^https://' or p_sub ->> 'endpoint' is distinct from p_endpoint then raise exception 'Not a phone subscription.'; end if;
+  delete from public.momentum_push_subs where endpoint = p_endpoint;
+  insert into public.momentum_push_subs (endpoint, user_id, sub, tz) values (p_endpoint, auth.uid(), p_sub, coalesce(nullif(p_tz, ''), 'Asia/Kolkata'));
+end $fn$;
+revoke all on function public.momentum_claim_phone(text, jsonb, text) from public, anon;
+grant execute on function public.momentum_claim_phone(text, jsonb, text) to authenticated;
 grant all on public.momentum_push_subs, public.momentum_push_sent, public.momentum_push_config to service_role;
 grant select on public.momentum_users to service_role;
 grant select, update on public.momentum_announcements to service_role;

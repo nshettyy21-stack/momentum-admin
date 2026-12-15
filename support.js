@@ -4,6 +4,18 @@
   'use strict';
   const TOPICS = { app: 'Something isn\'t working', points: 'Points and rewards', meds: 'Medicines and reminders', account: 'Account and privacy', plan: 'Plans and payments', idea: 'Idea or feedback', other: 'Something else' };
   let C = null, tickets, err = '', filter = 'open', poll = null, cur = null, msgs = [], beepCtx = null;
+  let typingSeen = { id: null, at: null }, typingUntil = 0, lastPing = 0;
+  /** tell the person "MOMENTUM support is typing…" (at most every 3 seconds) */
+  function typingPing() {
+    if (!cur || cur.status === 'closed' || Date.now() - lastPing < 3000) return;
+    lastPing = Date.now();
+    C.sb.from('momentum_tickets').update({ admin_typing_at: new Date().toISOString() }).eq('id', cur.id).then(() => {}, () => {});
+  }
+  /** a desktop alert, when this tab isn't in front (needs "Desktop alerts" allowed) */
+  function desktopAlert(title, body, id) {
+    if (!('Notification' in window) || Notification.permission !== 'granted' || !document.hidden) return;
+    try { const n = new Notification(title, { body, tag: 'ticket-' + id }); n.onclick = () => { window.focus(); location.hash = '#/support/' + id; n.close(); }; } catch (e) { /* ignore */ }
+  }
 
   const unread = t => t.last_from === 'user' && (!t.admin_seen_at || new Date(t.updated_at) > new Date(t.admin_seen_at));
   const statusOf = t => t.status === 'closed' ? 'solved' : unread(t) ? 'new' : t.last_from === 'admin' ? 'answered' : 'waiting';
@@ -27,7 +39,7 @@
         const old = before.find(b => b.id === t.id);
         if (!old || old.updated_at !== t.updated_at) {
           C.toast(`💬 ${old ? 'New message' : 'New ticket'} from ${t.name || t.email}: ${t.subject}`); C.log(`support · ${old ? 'message' : 'new ticket'} from ${t.email}: ${t.subject}`, 'ok'); beep();
-          if ('Notification' in window && Notification.permission === 'granted' && document.hidden) { try { new Notification('MOMENTUM support', { body: `${t.name || t.email}: ${t.subject}` }); } catch (e) { /* ignore */ } }
+          desktopAlert(`💬 ${old ? 'New message' : 'New ticket'} · MOMENTUM support`, `${t.name || t.email}: ${t.subject}`, t.id);
         }
       });
     }
@@ -100,8 +112,12 @@
     try {
       if (!C.sb.functions) return;
       C.sb.functions.invoke('momentum-push', { body: { kind: 'support' } })
-        .then(r => { if (r && r.data && r.data.supportSent) C.log(`support · phone notified (${r.data.supportSent})`, 'dim'); })
-        .catch(() => {});
+        .then(r => {
+          if (r && r.error) C.log(`support · phone notification not sent: ${r.error.message || r.error}. Run the Setup SQL again and redeploy momentum-push; the 5-minute check will retry.`, 'err');
+          else if (r && r.data && r.data.supportSent) C.log(`support · phone notified (${r.data.supportSent})`, 'dim');
+          else C.log('support · no phone to notify (notifications are off on their phone, or they already read it)', 'dim');
+        })
+        .catch(e => C.log(`support · phone notification failed: ${e.message || e}`, 'err'));
     } catch (e) { /* the 5-minute check will catch it */ }
   }
   async function setStatus(status) {
@@ -140,7 +156,7 @@
       <div class="u-head"><div><h1>${C.esc(cur.subject)}</h1><div class="small muted">${C.esc(cur.name || '')} · <span class="mono">${C.esc(cur.email || '')}</span> · ${C.esc(TOPICS[cur.category] || 'Other')} · opened ${C.fmtTime(cur.created_at)}${cur.claimed_by ? ' · handled by ' + C.esc(cur.claimed_by) : ''}</div></div>
         <div class="acts">${u ? `<a class="btn" href="#/user/${u.id}">Open profile</a>` : ''}<button class="btn" id="sup-export" type="button">⬇ Export JSON</button>${closed ? '' : '<button class="btn" id="sup-toggle" type="button">✓ Mark solved</button>'}</div></div>
       ${closed ? `<div class="solved-banner" role="status"><span class="sb-ic" aria-hidden="true">✅</span><div><b>This ticket is solved</b><p>Solved${cur.solved_by ? ' by ' + C.esc(cur.solved_by) : ''}${cur.solved_at ? ' on ' + C.fmtTime(cur.solved_at) : ''}.${rated ? ' ' + rated + '.' : ''}</p><p><b>Closed chats can't be reopened.</b> If they need more help, they start a new chat.</p></div></div>` : (rated ? `<p class="small">${rated}</p>` : '')}
-      <section class="card sup-card"><div class="thread" id="thread"></div>
+      <section class="card sup-card"><div class="thread" id="thread"></div><p class="sup-typing" id="sup-typing" aria-live="polite" hidden></p>
         ${closed ? '<p class="small dim" style="padding:0 16px 12px">🔒 Read only: this chat is closed.</p>' : ''}
         <div class="quick-groups">${QUICK.map(([g, items]) => `<div class="qg"><span class="qg-h">${g}</span>${items.map(([label, text]) => `<button class="btn btn-sm${text === 'intro' ? ' btn-intro' : ''}" type="button" data-q="${C.esc(text)}" title="${C.esc(text === 'intro' ? 'Hi, I\'m ' + (myName() || 'your name') + ' from the MOMENTUM team…' : text)}">${C.esc(label)}</button>`).join('')}${g === 'Wrap up' ? '<button class="btn btn-sm btn-bye" type="button" id="sup-bye">✅ Close with a goodbye</button>' : ''}</div>`).join('')}</div>
         <form id="reply" class="reply"><textarea id="reply-text" rows="3" placeholder="Write a reply… (Enter to send, Shift+Enter for a new line)"></textarea><button class="btn btn-primary" type="submit">Send reply</button></form>
@@ -154,6 +170,7 @@
     }
     msgs = []; await loadMsgs();
     const box = document.getElementById('reply-text');
+    box.addEventListener('input', () => { if (box.value.trim()) typingPing(); });
     const put = text => { box.value = (box.value.trim() ? box.value.trim() + ' ' : '') + text; box.focus(); box.setSelectionRange(box.value.length, box.value.length); };
     main.querySelectorAll('[data-q]').forEach(b => b.addEventListener('click', async () => {
       if (b.dataset.q !== 'intro') return put(b.dataset.q);
@@ -192,13 +209,19 @@
       msgs = fresh;
       th.innerHTML = msgs.map(m => `<div class="msg ${m.from_admin ? 'me' : 'them'}"><span class="who">${m.from_admin ? ((m.author || '') === C.me().email ? 'You' : C.esc(m.author || 'Support')) + ' · seen as MOMENTUM support' : C.esc(cur.name || cur.email)}</span><p>${C.esc(m.body).replace(/\n/g, '<br>')}</p><span class="small dim">${C.fmtTime(m.at)}</span></div>`).join('') || '<p class="empty">No messages yet.</p>';
       th.scrollTop = th.scrollHeight;
-      if (grewFromUser) beep();
+      if (grewFromUser) { beep(); desktopAlert(`💬 ${cur.name || cur.email}`, fresh[fresh.length - 1].body.slice(0, 120), cur.id); typingUntil = 0; }
     }
     const t = (await C.sb.from('momentum_tickets').select('*').eq('id', cur.id).maybeSingle()).data;
     if (t) {
       const was = cur && cur.status;
       cur = t;
-      if (unread(t)) { await C.sb.from('momentum_tickets').update({ admin_seen_at: new Date().toISOString() }).eq('id', cur.id); load(); }
+      // "typing…": shown for a few seconds whenever the person's typing mark changes (no clocks compared)
+      const tk = t.user_typing_at;
+      if (tk && typingSeen.id === t.id && typingSeen.at !== null && tk !== typingSeen.at) typingUntil = Date.now() + 7000;
+      typingSeen = { id: t.id, at: tk || '' };
+      const ty = document.getElementById('sup-typing');
+      if (ty) { const on = t.status !== 'closed' && Date.now() < typingUntil; ty.hidden = !on; ty.textContent = on ? `${(t.name || 'They').split(' ')[0]} is typing…` : ''; }
+      if (unread(t) && !document.hidden) { await C.sb.from('momentum_tickets').update({ admin_seen_at: new Date().toISOString() }).eq('id', cur.id); load(); }
       // the person reopened it by writing (or another admin solved it): show the right banner and buttons
       if (was && was !== t.status) {
         const box = document.getElementById('reply-text'), draft = box ? box.value : '';
@@ -210,7 +233,7 @@
   }
 
   window.MomentumSupport = {
-    mount(ctx) { C = ctx; load(); setInterval(() => { if (!document.hidden) load().then(() => { if ((location.hash || '').startsWith('#/support') && !cur && !location.hash.split('/')[2]) inbox(); }); }, 15000); },
+    mount(ctx) { C = ctx; load(); setInterval(() => { load().then(() => { if (!document.hidden && (location.hash || '').startsWith('#/support') && !cur && !location.hash.split('/')[2]) inbox(); }); }, 15000); },
     load, unread,
     page(route) { clearInterval(poll); if (route[1]) ticket(route[1]); else { cur = null; load().then(inbox); inbox(); } },
     forUser(uid) { return (tickets || []).filter(t => t.user_id === uid); },
