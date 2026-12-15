@@ -197,7 +197,7 @@
     'tag <email> <tag>            add a tag (untag <email> <tag> removes it)',
     'announce <message>           send a banner to everyone\'s app',
     'insights | news | support | settings   open those pages',
-    'season christmas | season off   turn the Christmas event on or off',
+    'season diwali | holi | newyear | halloween | sankranti | christmas | off   festival mode',
     'tickets                     list open support tickets',
     'safety                      red flags, photo proof and payouts',
     'team                        admins, support agents and what each has done',
@@ -269,8 +269,9 @@
       case 'insights': case 'news': case 'support': case 'settings': case 'safety': case 'approvals': location.hash = '#/' + cmd.toLowerCase(); break;
       case 'season': {
         const v = (args[0] || '').toLowerCase();
-        if (!['christmas', 'off'].includes(v)) { log('usage: season christmas | season off', 'err'); break; }
-        await saveSeason({ season: v === 'off' ? null : 'christmas' }); break;
+        if (v !== 'off' && !FESTIVALS[v]) { log('usage: season ' + Object.keys(FESTIVALS).join(' | ') + ' | off', 'err'); break; }
+        const d = festDates(v);
+        await saveSeason(v === 'off' ? { season: null, season_day: null, season_ends: null } : { season: v, season_day: d.day || null, season_ends: d.ends || null }); break;
       }
       case 'stats': { const t = totals(); Object.entries(t).forEach(([k, v]) => log(k.padEnd(22) + v)); break; }
       default: log('unknown command: ' + cmd + '  (type help)', 'err');
@@ -648,31 +649,62 @@
     });
   }
   /* ---------------- settings: seasonal events ---------------- */
+  /* Festivals the app can celebrate. day: the festival day (month, date) when it's fixed; Diwali and
+     Holi move every year, so their dates are suggestions to check. */
+  const FESTIVALS = {
+    christmas: { name: 'Christmas', emoji: '🎄', day: [12, 25], len: 8, fx: 'snowfall', what: 'snow, red and green, a Santa hat on the logo, Christmas sweaters and Santa hats',
+      greet: ['Merry Christmas from MOMENTUM 🎄', 'Thank you for every small step this year. Open the app for today\'s Christmas gift! 🎁'] },
+    diwali: { name: 'Diwali', emoji: '🪔', guess: { 2026: '2026-11-08', 2027: '2027-10-29', 2028: '2028-10-17' }, len: 5, fx: 'rising golden sparkles', what: 'saffron and gold, diyas, a Diwali kurta and marigold garlands',
+      greet: ['Happy Diwali from MOMENTUM 🪔', 'May your home and your days be full of light. Open the app for today\'s Diwali gift! ✨'] },
+    holi: { name: 'Holi', emoji: '🎨', guess: { 2027: '2027-03-22', 2028: '2028-03-11' }, len: 3, fx: 'drifting colour puffs', what: 'bright colours, a splash tee and colour on MOMO',
+      greet: ['Happy Holi from MOMENTUM 🎨', 'Add a splash of colour to today. Open the app for today\'s Holi gift! 🌈'] },
+    newyear: { name: 'New Year', emoji: '🎉', day: [1, 1], len: 3, fx: 'falling confetti', what: 'purple and gold, party hats and bow ties',
+      greet: ['Happy New Year from MOMENTUM 🎉', 'New year, tiny steps. Open the app for today\'s New Year gift! 🥳'] },
+    halloween: { name: 'Halloween', emoji: '🎃', day: [10, 31], len: 2, fx: 'falling leaves and bats', what: 'pumpkin orange, witch hats and pumpkin tees',
+      greet: ['Happy Halloween from MOMENTUM 🎃', 'No tricks, just treats: open the app for today\'s Halloween gift! 🦇'] },
+    sankranti: { name: 'Makar Sankranti', emoji: '🪁', day: [1, 14], len: 3, fx: 'kites floating up', what: 'sunny yellow and sky blue, kites, a kite kurta and marigold garlands',
+      greet: ['Happy Makar Sankranti from MOMENTUM 🪁', 'Fly high this season! Open the app for today\'s Sankranti gift! 🌞'] }
+  };
+  const iso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  /** The next festival day (and a sensible end date) for a festival. */
+  function festDates(id) {
+    const f = FESTIVALS[id]; if (!f) return { day: '', ends: '' };
+    const now = new Date(), today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    let day = null;
+    if (f.day) { day = new Date(now.getFullYear(), f.day[0] - 1, f.day[1]); if (day < today) day.setFullYear(now.getFullYear() + 1); }
+    else { const k = Object.keys(f.guess).find(y => new Date(f.guess[y] + 'T00:00') >= today); if (k) { const [y, m, d] = f.guess[k].split('-').map(Number); day = new Date(y, m - 1, d); } }
+    if (!day) return { day: '', ends: '' };
+    const ends = new Date(day); ends.setDate(ends.getDate() + f.len);
+    return { day: iso(day), ends: iso(ends) };
+  }
   async function saveSeason(patch) {
     const row = Object.assign({ id: 1, season: null, season_ends: null, snow: true }, appSettings || {}, patch, { updated_at: new Date().toISOString(), updated_by: me.email });
     const { error } = await sb.from('momentum_settings').upsert(row, { onConflict: 'id' });
     if (error) { log('settings not saved: ' + error.message, 'err'); toast('Could not save. Run the Setup SQL first.', true); return false; }
     appSettings = row;
-    await sb.from('momentum_admin_log').insert({ admin_email: me.email, user_id: null, user_email: '(everyone)', action: 'settings.season', detail: { season: row.season, ends: row.season_ends, snow: row.snow } });
-    log(`season · ${row.season || 'off'}${row.season_ends ? ' until ' + row.season_ends : ''}`, 'ok');
-    toast(row.season ? '🎄 Christmas is on for everyone. Apps update when they next open.' : 'Seasonal theme turned off.');
+    await sb.from('momentum_admin_log').insert({ admin_email: me.email, user_id: null, user_email: '(everyone)', action: 'settings.season', detail: { season: row.season, day: row.season_day, ends: row.season_ends, effects: row.snow } });
+    log(`festival · ${row.season || 'off'}${row.season_day ? ' on ' + row.season_day : ''}${row.season_ends ? ' until ' + row.season_ends : ''}`, 'ok');
+    const f = FESTIVALS[row.season];
+    toast(f ? `${f.emoji} ${f.name} is on for everyone. Apps update when they next open.` : 'Festival mode turned off.');
     if (route[0] === 'settings') settingsPage();
     return true;
   }
   function settingsPage() {
-    const st = appSettings || {}, on = st.season === 'christmas';
-    const y = new Date().getFullYear(), defEnd = (new Date().getMonth() === 0 ? y : y + 1) + '-01-02';
+    const st = appSettings || {}, on = !!FESTIVALS[st.season];
     $('main').innerHTML = `<div class="crumbs">~/settings</div><h1>Settings</h1><p class="muted">Changes here reach everyone's app the next time it opens (or comes back to the front).</p>
       ${appSettings === null ? '<p class="empty">The settings table isn\'t set up yet. Run the SQL on <a href="#/setup">Setup</a>.</p>' : ''}
-      <section class="card season ${on ? 'on' : ''}" style="margin-top:12px"><div class="card-head"><h2>🎄 Christmas event</h2><span class="pill ${on ? 'ok' : ''}">${on ? 'on' : 'off'}</span></div>
-        <p class="muted">Turns the whole app festive: snowfall, twinkling lights, red and green colours and a Santa hat on the logo, a Christmas card on Today with a countdown and a small daily gift (5–20 points, once a day), and free Christmas outfits for people and MOMO (a Christmas sweater, Santa hat and reindeer antlers for the avatar, and a festive hat, holiday sweater and scarf for MOMO). People can switch the effects off for themselves in Account.</p>
-        <form id="season-form" class="grid" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-top:10px">
-          <label class="row-check"><input type="checkbox" name="on" ${on ? 'checked' : ''}> Christmas event is on</label>
-          <label>Ends after<input type="date" name="ends" value="${esc(st.season_ends || defEnd)}"></label>
-          <label class="row-check"><input type="checkbox" name="snow" ${st.snow !== false ? 'checked' : ''}> Snowfall</label>
-          <div class="toolbar"><button class="btn btn-primary" type="submit">Save</button><a class="btn" href="../momentum/?season=christmas#today" target="_blank" rel="noopener">Preview in the app</a></div>
+      <section class="card season ${on ? 'on' : ''}" style="margin-top:12px"><div class="card-head"><h2>🎉 Festival mode</h2><span class="pill ${on ? 'ok' : ''}">${on ? esc(FESTIVALS[st.season].emoji + ' ' + FESTIVALS[st.season].name + ' is on') : 'off'}</span></div>
+        <p class="muted">Turns the whole app festive for everyone: the festival's colours, lights along the top, a mark on the logo, a gentle moving effect, a festival card on Today with a countdown and a small daily gift (5–20 points, once a day), and free festival outfits for people and MOMO. People can switch the effects off for themselves.</p>
+        <div class="fest-picks">${Object.entries(FESTIVALS).map(([id, f]) => `<button type="button" class="fest-pick${st.season === id ? ' on' : ''}" data-fest="${id}"><span class="fp-emoji" aria-hidden="true">${f.emoji}</span><b>${esc(f.name)}</b><span class="small dim">${esc(f.fx)}</span></button>`).join('')}</div>
+        <form id="season-form" class="grid" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-top:12px">
+          <label>Festival<select name="season"><option value="">Off</option>${Object.entries(FESTIVALS).map(([id, f]) => `<option value="${id}" ${st.season === id ? 'selected' : ''}>${f.emoji} ${esc(f.name)}</option>`).join('')}</select></label>
+          <label>Festival day <span class="small dim" id="day-hint"></span><input type="date" name="day" value="${esc(st.season_day || '')}"></label>
+          <label>Ends after<input type="date" name="ends" value="${esc(st.season_ends || '')}"></label>
+          <label class="row-check"><input type="checkbox" name="snow" ${st.snow !== false ? 'checked' : ''}> Moving effect (<span id="fx-name">${esc((FESTIVALS[st.season] || FESTIVALS.christmas).fx)}</span>)</label>
+          <div class="toolbar"><button class="btn btn-primary" type="submit">Save</button><a class="btn" id="fest-preview" href="../momentum/?season=${esc(st.season || 'christmas')}#today" target="_blank" rel="noopener">Preview in the app</a></div>
         </form>
-        <div class="toolbar" style="margin-top:14px"><button class="btn" id="xmas-greet" type="button">📣 Send a Christmas greeting (banner + phones)</button></div>
+        <p class="small dim" id="fest-what"></p>
+        <div class="toolbar" style="margin-top:10px"><button class="btn" id="xmas-greet" type="button">📣 Send a greeting (banner + phones)</button></div>
         ${st.updated_at ? `<p class="small dim">Last changed ${fmtTime(st.updated_at)} by ${esc(st.updated_by || '')}</p>` : ''}</section>
       <section class="card" style="margin-top:14px"><div class="card-head"><h2>💰 Points rules</h2></div>
         <p class="muted">The database enforces these for everyone. The payout cap keeps MOMENTUM profitable: a person can never claim rewards worth more than this share of their plan's price in a month (right now Basic ₹${Math.floor(299 * ((st.payout_pct || 50) / 100))} and Plus ₹${Math.floor(399 * ((st.payout_pct || 50) / 100))}).</p>
@@ -691,10 +723,27 @@
       await sb.from('momentum_admin_log').insert({ admin_email: me.email, user_id: null, user_email: '(everyone)', action: 'settings.points', detail: patch });
       log(`points rules · cap ${patch.payout_pct}% · ${patch.daily_max}/day · spot checks ${patch.spot_check_pct}%`, 'ok'); toast('Points rules saved.'); settingsPage();
     });
-    $('season-form').addEventListener('submit', e => { e.preventDefault(); const f = e.target; saveSeason({ season: f.on.checked ? 'christmas' : null, season_ends: f.ends.value || null, snow: f.snow.checked }); });
+    const form = $('season-form');
+    // picking a festival fills in its next date and a sensible end, and updates the preview
+    const pick = (id, fill) => {
+      form.season.value = id || '';
+      const f = FESTIVALS[id];
+      document.querySelectorAll('.fest-pick').forEach(b => b.classList.toggle('on', b.dataset.fest === id));
+      if (f && fill) { const d = festDates(id); form.day.value = d.day; form.ends.value = d.ends; }
+      $('day-hint').textContent = f && f.guess ? '(moves every year: please check)' : '';
+      $('fx-name').textContent = (f || FESTIVALS.christmas).fx;
+      $('fest-preview').href = `../momentum/?season=${id || 'christmas'}#today`;
+      $('fest-what').textContent = f ? `${f.name}: ${f.what}.` : 'Festival mode is off.';
+    };
+    document.querySelectorAll('.fest-pick').forEach(b => b.addEventListener('click', () => pick(b.dataset.fest, true)));
+    form.season.addEventListener('change', () => pick(form.season.value, true));
+    pick(st.season || '', !st.season_day && !!st.season);
+    form.addEventListener('submit', e => { e.preventDefault(); const id = form.season.value || null; saveSeason({ season: id, season_day: id ? form.day.value || null : null, season_ends: id ? form.ends.value || null : null, snow: form.snow.checked }); });
     $('xmas-greet').addEventListener('click', async () => {
-      if (!confirm('Send "Merry Christmas from MOMENTUM" to everyone, as a banner and a phone notification?')) return;
-      await sendNews({ title: 'Merry Christmas from MOMENTUM 🎄', body: 'Thank you for every small step this year. Open the app for today\'s Christmas gift! 🎁', audience: 'all', push: true });
+      const f = FESTIVALS[form.season.value] || FESTIVALS[st.season];
+      if (!f) { toast('Pick a festival first.', true); return; }
+      if (!confirm(`Send "${f.greet[0]}" to everyone, as a banner and a phone notification?`)) return;
+      await sendNews({ title: f.greet[0], body: f.greet[1], audience: 'all', push: true });
     });
   }
   function uTimeline(u, el) {
@@ -1389,6 +1438,7 @@ grant select on public.momentum_tickets, public.momentum_ticket_msgs to service_
 -- Verified points --------------------------------------------------------------
 -- The database, not the phone, decides points. Every point has a row here with a reason.
 alter table public.momentum_settings add column if not exists payout_pct int not null default 50;
+alter table public.momentum_settings add column if not exists season_day date;
 alter table public.momentum_settings add column if not exists daily_max int not null default 400;
 alter table public.momentum_settings add column if not exists spot_check_pct int not null default 7;
 insert into public.momentum_settings (id) values (1) on conflict (id) do nothing;
@@ -1550,9 +1600,10 @@ begin
     x := random() * 100; label := 'Scratch card';
     pts := case when x < 30 then 5 when x < 60 then 10 when x < 80 then 15 when x < 92 then 20 when x < 98 then 30 else 50 end;
   elsif p_kind = 'gift' then
-    if coalesce(st.season, '') <> 'christmas' or (st.season_ends is not null and today > st.season_ends) then
+    if coalesce(st.season, '') not in ('christmas', 'diwali', 'holi', 'newyear', 'halloween', 'sankranti') or (st.season_ends is not null and today > st.season_ends) then
       return public.momentum__reject(uid, p_kind, p_id, 'There is no gift today.'); end if;
-    label := 'Christmas gift'; pts := (array[5, 10, 10, 15, 15, 20])[1 + floor(random() * 6)::int];
+    label := (case st.season when 'christmas' then 'Christmas' when 'diwali' then 'Diwali' when 'holi' then 'Holi' when 'newyear' then 'New Year' when 'halloween' then 'Halloween' else 'Makar Sankranti' end) || ' gift';
+    pts := (array[5, 10, 10, 15, 15, 20])[1 + floor(random() * 6)::int];
   else
     return public.momentum__reject(uid, p_kind, p_id, 'Unknown kind of points.');
   end if;
