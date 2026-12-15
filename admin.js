@@ -1396,6 +1396,7 @@ alter table public.momentum_tickets add column if not exists solved_by text;
 alter table public.momentum_tickets add column if not exists solved_at timestamptz;
 alter table public.momentum_tickets add column if not exists rating smallint check (rating in (-1, 1));
 alter table public.momentum_tickets add column if not exists rated_at timestamptz;
+alter table public.momentum_tickets add column if not exists user_pushed_at timestamptz;
 alter table public.momentum_tickets enable row level security;
 drop policy if exists "people manage own tickets" on public.momentum_tickets;
 create policy "people manage own tickets" on public.momentum_tickets
@@ -1434,6 +1435,8 @@ grant select, insert on public.momentum_ticket_msgs to authenticated;
 grant execute on function public.momentum_my_role() to authenticated;
 grant execute on function public.is_momentum_staff() to authenticated;
 grant select on public.momentum_tickets, public.momentum_ticket_msgs to service_role;
+grant update (user_pushed_at) on public.momentum_tickets to service_role;
+grant execute on function public.is_momentum_staff() to service_role;
 
 -- Verified points --------------------------------------------------------------
 -- The database, not the phone, decides points. Every point has a row here with a reason.

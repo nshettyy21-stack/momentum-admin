@@ -4,10 +4,12 @@
 //   - task reminders at their time (skipped on rest days)
 //   - an 8 pm "keep your streak" nudge if nothing was done today
 //   - announcements an admin marked "also send to phones"
+//   - "MOMENTUM support replied" when a support ticket has an unread reply
 // It never stores or sends anything except to the user's own subscribed devices.
 // It makes its own VAPID keys on first run, so there are no secrets to paste.
 // GET  ?key  -> the public VAPID key the app needs to subscribe
 // POST       -> run the reminder check (only with the scheduler's secret header)
+// POST {"kind":"support"} with a support person's login -> send support-reply notifications now
 import webpush from "npm:web-push@3.6.7";
 
 const URL_ = Deno.env.get("SUPABASE_URL")!;
@@ -109,6 +111,48 @@ async function run() {
   return { subs: subs.length, users: ids.length, sent, removed, announcements: news.length };
 }
 
+/** "MOMENTUM support replied": one notification per new reply the person hasn't seen yet.
+    Skipped when they turned support alerts off, or already read it in the app. */
+// deno-lint-ignore no-explicit-any
+export function supportDue(tickets: any[], now = new Date()) {
+  const recent = now.getTime() - 3 * 864e5;
+  return tickets.filter(t => {
+    const upd = new Date(t.updated_at).getTime();
+    if (t.last_from !== "admin" || upd < recent) return false;
+    if (t.user_pushed_at && new Date(t.user_pushed_at).getTime() >= upd) return false;
+    if (t.user_seen_at && new Date(t.user_seen_at).getTime() >= upd) return false;
+    return true;
+  });
+}
+async function supportPush() {
+  const c = await config();
+  webpush.setVapidDetails("mailto:support@momentum.invalid", c.vapid_public, c.vapid_private);
+  const due = supportDue(await db("momentum_tickets?select=id,user_id,subject,last_from,updated_at,user_seen_at,user_pushed_at&last_from=eq.admin"));
+  let sent = 0;
+  for (const t of due) {
+    const [u] = await db(`momentum_users?select=data&id=eq.${t.user_id}`);
+    const off = u && u.data && u.data.settings && u.data.settings.supportPush === false;
+    const subs = off ? [] : await db(`momentum_push_subs?select=*&user_id=eq.${t.user_id}`);
+    const [m] = await db(`momentum_ticket_msgs?select=body&ticket_id=eq.${t.id}&from_admin=is.true&order=at.desc&limit=1`);
+    const text = ((m && m.body) || "You have a new reply.").replace(/\s+/g, " ");
+    const body = text.length > 110 ? text.slice(0, 108) + "…" : text;
+    for (const s of subs) {
+      try { await webpush.sendNotification(s.sub, JSON.stringify({ title: "💬 MOMENTUM support replied", body, tag: "support-" + t.id, url: "./index.html#chat=" + t.id }), { TTL: 86400 }); sent++; }
+      catch (e: any) { if (e.statusCode === 404 || e.statusCode === 410) await db(`momentum_push_subs?endpoint=eq.${encodeURIComponent(s.endpoint)}`, { method: "DELETE" }); }
+    }
+    // remember it, so the next run doesn't send the same reply again
+    await db(`momentum_tickets?id=eq.${t.id}`, { method: "PATCH", body: JSON.stringify({ user_pushed_at: new Date().toISOString() }) });
+  }
+  return sent;
+}
+/** Is the caller signed in as MOMENTUM support staff? (their own login, checked by the database) */
+async function isStaff(req: Request) {
+  const auth = req.headers.get("authorization") || "";
+  if (!/^Bearer\s+\S+/.test(auth) || auth.includes(KEY)) return false;
+  const r = await fetch(`${URL_}/rest/v1/rpc/is_momentum_staff`, { method: "POST", headers: { apikey: KEY, Authorization: auth, "Content-Type": "application/json" }, body: "{}" });
+  return r.ok && (await r.json()) === true;
+}
+
 /** Proof photos are kept for 30 days, then deleted (checked once an hour). */
 async function cleanupProofs() {
   if (new Date().getUTCMinutes() >= 5) return 0;
@@ -129,8 +173,15 @@ if (!Deno.env.get("MOMENTUM_NO_SERVE")) Deno.serve(async req => {
       return Response.json({ publicKey: c.vapid_public }, { headers: CORS });
     }
     const c = await config();
+    let kind = ""; try { kind = ((await req.clone().json()) || {}).kind || ""; } catch { kind = ""; }
+    if (kind === "support" && req.headers.get("x-cron") !== c.cron_secret) {
+      // the admin console asks for this right after a reply, so the person hears about it straight away
+      if (!(await isStaff(req))) return new Response("forbidden", { status: 403, headers: CORS });
+      return Response.json({ supportSent: await supportPush() }, { headers: CORS });
+    }
     if (req.headers.get("x-cron") !== c.cron_secret) return new Response("forbidden", { status: 403, headers: CORS });
     const out: Record<string, unknown> = await run();
+    try { out.supportSent = await supportPush(); } catch (e) { out.supportError = String((e as Error).message || e); }
     try { out.photosDeleted = await cleanupProofs(); } catch (e) { out.photoCleanup = String((e as Error).message || e); }
     return Response.json(out, { headers: CORS });
   } catch (e) {

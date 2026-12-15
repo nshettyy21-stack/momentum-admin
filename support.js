@@ -91,7 +91,17 @@
     await C.sb.from('momentum_tickets').update(Object.assign({ updated_at: now, last_from: 'admin', admin_seen_at: now, status: 'open', claimed_by: cur.claimed_by || C.me().email }, reopened ? { solved_by: null, solved_at: null } : {})).eq('id', cur.id);
     if (reopened) await C.sb.from('momentum_admin_log').insert({ admin_email: C.me().email, user_id: cur.user_id, user_email: cur.email, action: 'support.reopened', detail: { ticket: cur.id, subject: cur.subject, by: 'reply' } });
     C.log(`support · ${reopened ? 'reopened and ' : ''}replied to ${cur.email}`, 'ok');
+    notifyPhone();
     return true;
+  }
+  /** Tell the person's phone straight away (the server also checks every 5 minutes, as a backup). */
+  function notifyPhone() {
+    try {
+      if (!C.sb.functions) return;
+      C.sb.functions.invoke('momentum-push', { body: { kind: 'support' } })
+        .then(r => { if (r && r.data && r.data.supportSent) C.log(`support · phone notified (${r.data.supportSent})`, 'dim'); })
+        .catch(() => {});
+    } catch (e) { /* the 5-minute check will catch it */ }
   }
   async function setStatus(status) {
     const now = new Date().toISOString();
@@ -165,7 +175,18 @@
       if (grewFromUser) beep();
     }
     const t = (await C.sb.from('momentum_tickets').select('*').eq('id', cur.id).maybeSingle()).data;
-    if (t) { cur = t; if (unread(t)) { await C.sb.from('momentum_tickets').update({ admin_seen_at: new Date().toISOString() }).eq('id', cur.id); load(); } }
+    if (t) {
+      const was = cur && cur.status;
+      cur = t;
+      if (unread(t)) { await C.sb.from('momentum_tickets').update({ admin_seen_at: new Date().toISOString() }).eq('id', cur.id); load(); }
+      // the person reopened it by writing (or another admin solved it): show the right banner and buttons
+      if (was && was !== t.status) {
+        const box = document.getElementById('reply-text'), draft = box ? box.value : '';
+        await load(); await ticket(cur.id);
+        const nb = document.getElementById('reply-text'); if (nb && draft) nb.value = draft;
+        C.toast(t.status === 'closed' ? 'This ticket was marked solved.' : '💬 They wrote again, so the chat reopened.');
+      }
+    }
   }
 
   window.MomentumSupport = {
