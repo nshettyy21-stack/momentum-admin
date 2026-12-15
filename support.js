@@ -43,11 +43,13 @@
     const list = tickets.filter(t => filter === 'all' || (filter === 'open' ? t.status !== 'closed' : filter === 'new' ? unread(t) : t.status === 'closed'));
     main.innerHTML = `<div class="crumbs">~/support</div><h1>Support</h1><p class="muted">Tickets people open in the app (Account → Help &amp; support). New messages show up here within seconds; reply and they see it live.</p>
       <div class="toolbar" style="margin:12px 0">${[['new', 'Needs reply'], ['open', 'Open'], ['solved', 'Solved'], ['all', 'All']].map(([k, l]) => `<button class="btn btn-sm${filter === k ? ' btn-primary' : ''}" data-f="${k}" type="button">${l} <span class="dim">${counts[k]}</span></button>`).join('')}
-        ${'Notification' in window && Notification.permission === 'default' ? '<button class="btn btn-sm" id="sup-notif" type="button">🔔 Desktop alerts</button>' : ''}</div>
+        ${'Notification' in window && Notification.permission === 'default' ? '<button class="btn btn-sm" id="sup-notif" type="button">🔔 Desktop alerts</button>' : ''}
+        <button class="btn btn-sm" id="sup-export-all" type="button">⬇ Export ${filter === 'all' ? 'all' : 'these'} (JSON)</button></div>
       <section class="card">${list.length ? `<div class="table-wrap"><table><thead><tr><th></th><th>Ticket</th><th>Person</th><th>Topic</th><th>Status</th><th>Handled by</th><th>Updated</th></tr></thead><tbody>${list.map(t => `<tr class="click" data-t="${t.id}"><td>${unread(t) ? '<span class="dot-new" title="Needs reply"></span>' : ''}</td><td class="wrap"><b>${C.esc(t.subject)}</b></td><td>${C.esc(t.name || '')}<div class="small dim mono">${C.esc(t.email || '')}</div></td><td class="small">${C.esc(TOPICS[t.category] || 'Other')}</td><td><span class="pill ${statusOf(t) === 'new' ? 'warn' : statusOf(t) === 'solved' ? 'ok' : ''}">${statusOf(t)}</span>${t.rating === 1 ? ' 👍' : t.rating === -1 ? ' 👎' : ''}</td><td class="small mono">${C.esc(t.solved_by || t.claimed_by || '—')}</td><td class="small">${C.ago(t.updated_at)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">Nothing here. 🎉</p>'}</section>`;
     main.querySelectorAll('[data-f]').forEach(b => b.addEventListener('click', () => { filter = b.dataset.f; inbox(); }));
     main.querySelectorAll('tr[data-t]').forEach(tr => tr.addEventListener('click', () => { location.hash = '#/support/' + tr.dataset.t; }));
     const nb = document.getElementById('sup-notif'); if (nb) nb.addEventListener('click', () => Notification.requestPermission().then(() => inbox()));
+    document.getElementById('sup-export-all').addEventListener('click', () => exportTickets(list, `momentum-support-${filter}-${new Date().toISOString().slice(0, 10)}.json`));
   }
 
   /* ---------- one ticket, live ---------- */
@@ -70,7 +72,7 @@
     ['Wrap up', [
       ['Anything else?', 'Glad we could help! Is there anything else I can do for you?']]]
   ];
-  const BYE = 'I\'m closing this ticket now. I hope we were able to help you today! If anything else comes up, just reply here and the chat will reopen. Take care 💚';
+  const BYE = 'I\'m closing this ticket now. I hope we were able to help you today! This chat is now closed. If anything else comes up, start a new chat from Help & support. Take care 💚';
 
   /** The name an admin introduces themselves with (never shown unless they press "Introduce myself"). */
   const myName = () => ((C.me().user_metadata || {}).name || '').trim();
@@ -87,10 +89,9 @@
   async function sendReply(body) {
     const { error } = await C.sb.from('momentum_ticket_msgs').insert({ ticket_id: cur.id, user_id: cur.user_id, from_admin: true, author: C.me().email, body });
     if (error) { C.toast('Not sent: ' + error.message, true); return false; }
-    const now = new Date().toISOString(), reopened = cur.status === 'closed';
-    await C.sb.from('momentum_tickets').update(Object.assign({ updated_at: now, last_from: 'admin', admin_seen_at: now, status: 'open', claimed_by: cur.claimed_by || C.me().email }, reopened ? { solved_by: null, solved_at: null } : {})).eq('id', cur.id);
-    if (reopened) await C.sb.from('momentum_admin_log').insert({ admin_email: C.me().email, user_id: cur.user_id, user_email: cur.email, action: 'support.reopened', detail: { ticket: cur.id, subject: cur.subject, by: 'reply' } });
-    C.log(`support · ${reopened ? 'reopened and ' : ''}replied to ${cur.email}`, 'ok');
+    const now = new Date().toISOString();
+    await C.sb.from('momentum_tickets').update({ updated_at: now, last_from: 'admin', admin_seen_at: now, claimed_by: cur.claimed_by || C.me().email }).eq('id', cur.id);
+    C.log(`support · replied to ${cur.email}`, 'ok');
     notifyPhone();
     return true;
   }
@@ -105,8 +106,27 @@
   }
   async function setStatus(status) {
     const now = new Date().toISOString();
-    await C.sb.from('momentum_tickets').update(status === 'closed' ? { status, admin_seen_at: now, solved_by: C.me().email, solved_at: now } : { status, admin_seen_at: now, solved_by: null, solved_at: null }).eq('id', cur.id);
-    await C.sb.from('momentum_admin_log').insert({ admin_email: C.me().email, user_id: cur.user_id, user_email: cur.email, action: status === 'closed' ? 'support.solved' : 'support.reopened', detail: { ticket: cur.id, subject: cur.subject } });
+    await C.sb.from('momentum_tickets').update({ status, admin_seen_at: now, solved_by: C.me().email, solved_at: now }).eq('id', cur.id);
+    await C.sb.from('momentum_admin_log').insert({ admin_email: C.me().email, user_id: cur.user_id, user_email: cur.email, action: 'support.solved', detail: { ticket: cur.id, subject: cur.subject } });
+  }
+
+  /* ---------- export: the whole conversation as JSON, for your records ---------- */
+  function download(name, obj) {
+    const blob = new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+  }
+  async function exportTickets(list, name) {
+    const ids = list.map(t => t.id), out = [];
+    for (const t of list) {
+      const m = await C.sb.from('momentum_ticket_msgs').select('*').eq('ticket_id', t.id).order('at', { ascending: true });
+      out.push(Object.assign({}, t, { messages: (m.data || []).map(x => ({ at: x.at, from: x.from_admin ? 'support' : 'person', author: x.author, body: x.body })) }));
+    }
+    const lg = await C.sb.from('momentum_admin_log').select('*').order('at', { ascending: true }).limit(2000);
+    const history = (lg.data || []).filter(a => /^support\./.test(a.action) && a.detail && ids.includes(a.detail.ticket));
+    download(name, { exported_at: new Date().toISOString(), exported_by: C.me().email, tickets: out, history });
+    await C.sb.from('momentum_admin_log').insert({ admin_email: C.me().email, user_id: list.length === 1 ? list[0].user_id : null, user_email: list.length === 1 ? list[0].email : '(support)', action: 'support.exported', detail: { tickets: ids.length } });
+    C.log(`support · exported ${ids.length} ticket${ids.length === 1 ? '' : 's'} as JSON`, 'ok');
   }
 
   async function ticket(id) {
@@ -118,12 +138,15 @@
     const rated = cur.rating === 1 ? '👍 They said this helped' : cur.rating === -1 ? '👎 They said this didn\'t help' : '';
     main.innerHTML = `<div class="crumbs"><a href="#/support">~/support</a>/${cur.id}</div>
       <div class="u-head"><div><h1>${C.esc(cur.subject)}</h1><div class="small muted">${C.esc(cur.name || '')} · <span class="mono">${C.esc(cur.email || '')}</span> · ${C.esc(TOPICS[cur.category] || 'Other')} · opened ${C.fmtTime(cur.created_at)}${cur.claimed_by ? ' · handled by ' + C.esc(cur.claimed_by) : ''}</div></div>
-        <div class="acts">${u ? `<a class="btn" href="#/user/${u.id}">Open profile</a>` : ''}<button class="btn" id="sup-toggle" type="button">${closed ? 'Reopen' : '✓ Mark solved'}</button></div></div>
-      ${closed ? `<div class="solved-banner" role="status"><span class="sb-ic" aria-hidden="true">✅</span><div><b>This ticket is solved</b><p>Solved${cur.solved_by ? ' by ' + C.esc(cur.solved_by) : ''}${cur.solved_at ? ' on ' + C.fmtTime(cur.solved_at) : ''}.${rated ? ' ' + rated + '.' : ''}</p><p><b>If you send a message, the chat will reopen</b> and they'll see it straight away.</p></div></div>` : (rated ? `<p class="small">${rated}</p>` : '')}
+        <div class="acts">${u ? `<a class="btn" href="#/user/${u.id}">Open profile</a>` : ''}<button class="btn" id="sup-export" type="button">⬇ Export JSON</button>${closed ? '' : '<button class="btn" id="sup-toggle" type="button">✓ Mark solved</button>'}</div></div>
+      ${closed ? `<div class="solved-banner" role="status"><span class="sb-ic" aria-hidden="true">✅</span><div><b>This ticket is solved</b><p>Solved${cur.solved_by ? ' by ' + C.esc(cur.solved_by) : ''}${cur.solved_at ? ' on ' + C.fmtTime(cur.solved_at) : ''}.${rated ? ' ' + rated + '.' : ''}</p><p><b>Closed chats can't be reopened.</b> If they need more help, they start a new chat.</p></div></div>` : (rated ? `<p class="small">${rated}</p>` : '')}
       <section class="card sup-card"><div class="thread" id="thread"></div>
+        ${closed ? '<p class="small dim" style="padding:0 16px 12px">🔒 Read only: this chat is closed.</p>' : ''}
         <div class="quick-groups">${QUICK.map(([g, items]) => `<div class="qg"><span class="qg-h">${g}</span>${items.map(([label, text]) => `<button class="btn btn-sm${text === 'intro' ? ' btn-intro' : ''}" type="button" data-q="${C.esc(text)}" title="${C.esc(text === 'intro' ? 'Hi, I\'m ' + (myName() || 'your name') + ' from the MOMENTUM team…' : text)}">${C.esc(label)}</button>`).join('')}${g === 'Wrap up' ? '<button class="btn btn-sm btn-bye" type="button" id="sup-bye">✅ Close with a goodbye</button>' : ''}</div>`).join('')}</div>
-        <form id="reply" class="reply"><textarea id="reply-text" rows="3" placeholder="${closed ? 'Writing here will reopen the chat…' : 'Write a reply… (Enter to send, Shift+Enter for a new line)'}"></textarea><button class="btn btn-primary" type="submit">${closed ? 'Send & reopen' : 'Send reply'}</button></form>
+        <form id="reply" class="reply"><textarea id="reply-text" rows="3" placeholder="Write a reply… (Enter to send, Shift+Enter for a new line)"></textarea><button class="btn btn-primary" type="submit">Send reply</button></form>
         <p class="small dim sup-foot"><span id="live">● live</span> · People see replies from <b>MOMENTUM support</b>. Your name only shows if you introduce yourself${myName() ? ` (as <b>${C.esc(myName())}</b>, <a href="#" id="sup-name">change</a>)` : ' (<a href="#" id="sup-name">set your name</a>)'}.</p></section>`;
+    document.getElementById('sup-export').addEventListener('click', () => exportTickets([cur], `momentum-ticket-${cur.id}.json`));
+    if (closed) { main.querySelectorAll('.quick-groups, #reply, .sup-foot').forEach(el => el.remove()); msgs = []; await loadMsgs(); return; }
     if (C.canEdit && !C.canEdit()) {
       main.querySelectorAll('.quick-groups, #reply, #sup-toggle, .sup-foot').forEach(el => el.remove());
       main.querySelector('.sup-card').insertAdjacentHTML('beforeend', '<p class="small dim" style="padding:0 16px 12px">👁 View only: your role can read tickets but not reply.</p>');
@@ -143,12 +166,9 @@
     document.getElementById('reply').addEventListener('submit', async e => {
       e.preventDefault();
       const body = box.value.trim(); if (!body) return;
-      const wasClosed = cur.status === 'closed';
       box.value = '';
       if (!(await sendReply(body))) { box.value = body; return; }
-      await load();
-      if (wasClosed) { C.toast('Chat reopened and reply sent.'); return ticket(cur.id); }
-      await loadMsgs();
+      await load(); await loadMsgs();
     });
     document.getElementById('sup-bye').addEventListener('click', async () => {
       if (!confirm('Send a goodbye message and mark this ticket as solved?')) return;
@@ -157,9 +177,9 @@
       C.toast('Goodbye sent and ticket solved. 👋'); await load(); ticket(cur.id);
     });
     document.getElementById('sup-toggle').addEventListener('click', async () => {
-      const status = cur.status === 'closed' ? 'open' : 'closed';
-      await setStatus(status);
-      C.toast(status === 'closed' ? 'Marked as solved.' : 'Reopened.'); await load(); ticket(cur.id);
+      if (!confirm('Mark this ticket as solved? It closes for good: neither side can write in it again.')) return;
+      await setStatus('closed');
+      C.toast('Marked as solved and closed.'); await load(); ticket(cur.id);
     });
     clearInterval(poll); poll = setInterval(() => { if (!document.getElementById('thread')) { clearInterval(poll); cur = null; return; } loadMsgs(); }, 4000);
   }
@@ -184,7 +204,7 @@
         const box = document.getElementById('reply-text'), draft = box ? box.value : '';
         await load(); await ticket(cur.id);
         const nb = document.getElementById('reply-text'); if (nb && draft) nb.value = draft;
-        C.toast(t.status === 'closed' ? 'This ticket was marked solved.' : '💬 They wrote again, so the chat reopened.');
+        C.toast('This ticket was marked solved.');
       }
     }
   }

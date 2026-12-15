@@ -1432,6 +1432,22 @@ grant select on public.momentum_settings to anon, authenticated;
 grant insert, update on public.momentum_settings to authenticated;
 grant select, insert, update on public.momentum_tickets to authenticated;
 grant select, insert on public.momentum_ticket_msgs to authenticated;
+-- A closed (solved) chat stays closed: nobody can write in it or reopen it. People start a new chat instead.
+create or replace function public.momentum_guard_closed_ticket() returns trigger
+language plpgsql set search_path = public as $fn$
+begin
+  if tg_table_name = 'momentum_ticket_msgs' then
+    if exists (select 1 from public.momentum_tickets t where t.id = new.ticket_id and t.status = 'closed') then
+      raise exception 'This chat is closed. Start a new chat instead.'; end if;
+  elsif old.status = 'closed' and new.status is distinct from 'closed' then
+    raise exception 'This chat is closed and can''t be reopened. Start a new chat instead.';
+  end if;
+  return new;
+end $fn$;
+drop trigger if exists momentum_guard_closed_msgs on public.momentum_ticket_msgs;
+create trigger momentum_guard_closed_msgs before insert on public.momentum_ticket_msgs for each row execute function public.momentum_guard_closed_ticket();
+drop trigger if exists momentum_guard_closed_tickets on public.momentum_tickets;
+create trigger momentum_guard_closed_tickets before update on public.momentum_tickets for each row execute function public.momentum_guard_closed_ticket();
 grant execute on function public.momentum_my_role() to authenticated;
 grant execute on function public.is_momentum_staff() to authenticated;
 grant select on public.momentum_tickets, public.momentum_ticket_msgs to service_role;

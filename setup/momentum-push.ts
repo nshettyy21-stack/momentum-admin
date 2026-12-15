@@ -10,6 +10,7 @@
 // GET  ?key  -> the public VAPID key the app needs to subscribe
 // POST       -> run the reminder check (only with the scheduler's secret header)
 // POST {"kind":"support"} with a support person's login -> send support-reply notifications now
+// POST {"kind":"test"} with anyone's login -> a test notification to that person's own phones
 import webpush from "npm:web-push@3.6.7";
 
 const URL_ = Deno.env.get("SUPABASE_URL")!;
@@ -145,6 +146,27 @@ async function supportPush() {
   }
   return sent;
 }
+/** Who is calling? (their own login, checked with Supabase Auth). null if not signed in. */
+async function callerId(req: Request) {
+  const auth = req.headers.get("authorization") || "";
+  if (!/^Bearer\s+\S+/.test(auth) || auth.includes(KEY)) return null;
+  const r = await fetch(`${URL_}/auth/v1/user`, { headers: { apikey: KEY, Authorization: auth } });
+  if (!r.ok) return null;
+  const u = await r.json();
+  return u && u.id ? String(u.id) : null;
+}
+/** "Send a test notification" from the app's Settings: to the caller's own phones only. */
+async function testPush(uid: string) {
+  const c = await config();
+  webpush.setVapidDetails("mailto:support@momentum.invalid", c.vapid_public, c.vapid_private);
+  const subs = await db(`momentum_push_subs?select=*&user_id=eq.${uid}`);
+  let sent = 0;
+  for (const s of subs) {
+    try { await webpush.sendNotification(s.sub, JSON.stringify({ title: "🔔 MOMENTUM test", body: "Notifications work on this phone. You'll hear from us here.", tag: "test", url: "./index.html#settings" }), { TTL: 600 }); sent++; }
+    catch (e: any) { if (e.statusCode === 404 || e.statusCode === 410) await db(`momentum_push_subs?endpoint=eq.${encodeURIComponent(s.endpoint)}`, { method: "DELETE" }); }
+  }
+  return { phones: subs.length, sent };
+}
 /** Is the caller signed in as MOMENTUM support staff? (their own login, checked by the database) */
 async function isStaff(req: Request) {
   const auth = req.headers.get("authorization") || "";
@@ -174,6 +196,11 @@ if (!Deno.env.get("MOMENTUM_NO_SERVE")) Deno.serve(async req => {
     }
     const c = await config();
     let kind = ""; try { kind = ((await req.clone().json()) || {}).kind || ""; } catch { kind = ""; }
+    if (kind === "test") {
+      const uid = await callerId(req);
+      if (!uid) return new Response("forbidden", { status: 403, headers: CORS });
+      return Response.json(await testPush(uid), { headers: CORS });
+    }
     if (kind === "support" && req.headers.get("x-cron") !== c.cron_secret) {
       // the admin console asks for this right after a reply, so the person hears about it straight away
       if (!(await isStaff(req))) return new Response("forbidden", { status: 403, headers: CORS });
